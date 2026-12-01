@@ -132,8 +132,14 @@ jobs:
           shellcheck --version
           "$(go env GOPATH)/bin/actionlint" --version
 
-      - name: Run shellcheck (hack scripts)
-        run: shellcheck hack/*.sh
+      - name: Run shellcheck (scripts)
+        run: shellcheck hack/*.sh .github/scripts/*.sh
+
+      - name: Test the commit trailer checker
+        run: .github/scripts/check-commit-trailers.test.sh
+
+      - name: Test the PR label mapping
+        run: node --test .github/scripts/pr-labels.test.js
 
       - name: Run actionlint (workflows)
         run: actionlint -color
@@ -150,6 +156,40 @@ jobs:
             done
           done
           exit "${missing}"
+
+  commit-trailers:
+    name: Commit trailers
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The merge base, not the base tip: commits that land on the base while
+      # the PR is open are not this PR's. The checker comes from the base
+      # branch once it exists there, so a PR cannot weaken the check that
+      # measures it; until then the PR's own copy runs.
+      - name: Check commit trailers
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          base="$(git merge-base "${HEAD_SHA}" "origin/${BASE_REF}")"
+          checker="${RUNNER_TEMP}/check-commit-trailers.sh"
+          if git cat-file -e "origin/${BASE_REF}:hack/check-commit-trailers.sh" 2>/dev/null; then
+            git show "origin/${BASE_REF}:hack/check-commit-trailers.sh" > "${checker}"
+          else
+            echo "::notice::checker absent from ${BASE_REF}; running the copy from this pull request"
+            cp hack/check-commit-trailers.sh "${checker}"
+          fi
+          bash "${checker}" "${base}..${HEAD_SHA}"
 
   test:
     name: Test
