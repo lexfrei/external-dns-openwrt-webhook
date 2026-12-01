@@ -12,22 +12,24 @@ Brief description of what this PR does and why.
 
 ## Testing
 
-- [ ] All tests pass locally (`go test ./...`)
-- [ ] Linters pass locally (`golangci-lint run`)
-- [ ] Markdown linting passes (`markdownlint **/*.md`)
+- [ ] Unit tests pass locally (`go test -race ./...`)
+- [ ] Linters pass locally (`GOTOOLCHAIN=go1.26.6 golangci-lint run --build-tags=e2e ./...` with golangci-lint v2.14.0)
+- [ ] Markdown linting passes (`markdownlint-cli2 "**/*.md"`)
+- [ ] E2E tests pass locally (`./hack/e2e.sh`), if the change touches the provider or the router ACL
 - [ ] Manual testing completed (if applicable)
 
 ## Documentation
 
-- [ ] README updated (if needed)
+- [ ] README and docs/ updated (if needed)
 - [ ] Code comments added for complex logic
-- [ ] CLAUDE.md updated (if workflow/standards changed)
+- [ ] AGENTS.md updated (if workflow/standards changed)
 
 ## Checklist
 
-- [ ] Commit messages follow semantic format (`type(scope): description`)
+- [ ] PR title follows Conventional Commits (`type(scope): description`); it sets the PR labels
+- [ ] Every commit is signed off and passes `hack/check-commit-trailers.sh origin/master..HEAD`
 - [ ] No secrets or credentials in code
-- [ ] Breaking changes documented (if any)
+- [ ] Breaking changes marked with `!` and documented (if any)
 - [ ] Related issues referenced (if any)
 
 ## Additional Notes
