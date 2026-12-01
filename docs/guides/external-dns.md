@@ -27,7 +27,7 @@ Any external-dns source works. What matters is the record type that comes out of
 
 - A source with IP targets (LoadBalancer Services, Ingresses and Gateways with addresses) gives A and AAAA records. These are cheap: dnsmasq re-reads its hosts file.
 - A source with a hostname target gives a CNAME. Each CNAME change restarts dnsmasq, and dnsmasq only resolves a CNAME whose target it serves itself. Prefer IP targets.
-- Wildcard hostnames such as `*.example.com` are skipped with a warning in the webhook log.
+- Wildcard hostnames such as `*.example.com` and records with a set identifier are skipped with a warning in the webhook log.
 - TTL annotations are ignored.
 
 ## Domain filter

@@ -21,13 +21,13 @@ The password is sent to the router at every login, and the session ID with every
 
 ## The webhook API
 
-The API on port 8888 has no authentication: whoever can reach it can create and delete the records this instance owns. By default it listens on `localhost`, reachable only from containers of the same pod. Leave `WEBHOOK_SERVER_HOST` alone.
+The API on port 8888 has no authentication: whoever can reach it can create records inside the domain filter and delete the records this instance owns. By default it listens on `localhost`, reachable only from containers of the same pod. Leave `WEBHOOK_SERVER_HOST` alone.
 
 The health server on port 8080 exposes only probes and metrics.
 
 ## What a compromised cluster cannot do
 
-Whoever controls external-dns or the Kubernetes resources it watches can create records in the allowed domains and delete records this instance created. They cannot change records made by hand on the router or by an instance with another owner ID: the webhook never returns those and never deletes a section without its own marker. Use `domainFilters` to limit which names can be published.
+Whoever controls external-dns or the Kubernetes resources it watches can create A, AAAA and CNAME records for names inside the domain filter, including names that shadow hosts on the LAN, and delete records this instance created. The webhook writes only plain host names and addresses: a name or CNAME target with a newline, a comma or any other character outside a host name is refused, so it cannot add directives to the dnsmasq configuration. They cannot change records made by hand on the router or by an instance with another owner ID: the webhook never returns those and never deletes a section without its own marker. Use `domainFilters` to limit which names can be published.
 
 ## Network policy
 

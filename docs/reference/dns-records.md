@@ -48,6 +48,9 @@ dnsmasq limits what a CNAME can do:
 | TTL | dnsmasq does not keep a TTL per record. TTLs requested by external-dns are ignored. |
 | CNAME with several targets | dnsmasq allows one target per alias. |
 | Non-default dnsmasq instances | Sections are created without an `instance` option. |
+| Names that are not host names | Names and CNAME targets must be letters, digits, `-` and `_` in dot-separated labels. dnsmasq's init script copies them into its configuration, where other characters could add directives. |
+| Set identifiers | dnsmasq has no routing policies. Records with a set identifier are dropped with a warning. |
+| Provider-specific properties | Ignored. A record with `alias=true` and a host name target is an A record with a target that is not an address, and is dropped. |
 
 Because TXT records are not supported, the TXT registry of external-dns cannot be used. See [external-dns Integration](../guides/external-dns.md#registry).
 

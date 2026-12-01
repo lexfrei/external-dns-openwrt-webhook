@@ -60,13 +60,13 @@ Targets with the same name and type are returned as one record. Records never ha
 }
 ```
 
-The whole batch is applied or nothing is. A batch that contains an unsupported record is rejected with 500 before anything is staged. The body is limited to 5 MB; a larger one gets 413.
+The whole batch is applied or nothing is. A batch that contains an unsupported record or a name outside the domain filter is rejected with 500 before anything is staged. The body is limited to 5 MB; a larger one gets 413.
 
 external-dns retries on 5xx and does not retry on 4xx.
 
 ### `POST /adjustendpoints`
 
-Takes a list of records in the same format as `GET /records` returns and returns the ones the router can serve, with TTLs removed. Records of other types, wildcard names and CNAMEs with more than one target are dropped.
+Takes a list of records in the same format as `GET /records` returns and returns the ones the router can serve, without TTLs, provider-specific properties or a trailing dot on CNAME targets. Records of other types, names that are not host names (including wildcards), names outside the domain filter, records with a set identifier, A or AAAA targets that are not addresses of the record's family and CNAMEs with more than one target are dropped.
 
 ## Health server
 

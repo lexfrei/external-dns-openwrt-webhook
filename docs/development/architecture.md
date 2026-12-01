@@ -18,7 +18,7 @@ flowchart LR
 | --- | --- |
 | `cmd/webhook` | Wiring, the two HTTP servers, graceful shutdown |
 | `internal/config` | Settings from environment variables and an optional config file |
-| `internal/webhookserver` | The external-dns webhook API; converts between wire types and external-dns types |
+| `internal/webhookserver` | The external-dns webhook API; bodies are the external-dns endpoint and plan types as JSON |
 | `internal/healthserver` | Liveness, cached readiness, metrics |
 | `internal/provider` | The mapping between DNS records and uci sections |
 | `internal/ubus` | JSON-RPC client for the router's ubus endpoint |
@@ -27,7 +27,7 @@ flowchart LR
 
 ## ubus client
 
-The router exposes ubus over HTTP at `/ubus` (uhttpd-mod-ubus), and rpcd authorizes each call against the ACLs of the session. The client logs in on the first call and keeps the session. rpcd answers an expired session and a missing permission the same way, so on a permission error the client logs in again and repeats the call once.
+The router exposes ubus over HTTP at `/ubus` (uhttpd-mod-ubus), and rpcd authorizes each call against the ACLs of the session. For reading records the client logs in on the first call and keeps the session; rpcd answers an expired session and a missing permission the same way, so on a permission error it logs in again and repeats the call once. A batch of changes instead gets a session of its own that is never replaced: if rpcd drops it, the remaining calls fail instead of moving to a new session.
 
 ## Record model
 
@@ -40,16 +40,16 @@ Each section also carries `external_dns` with the owner ID. Reading records mean
 
 ## Applying changes
 
-rpcd does not write uci changes straight to the config. It stages them per session, and `uci apply` commits everything staged. The provider uses that to make a batch atomic:
+rpcd does not write uci changes straight to the config. It stages them per session, and `uci apply` commits everything the session staged. The provider runs each batch in a new session of its own:
 
-1. Read the owned sections.
+1. Log in to a new session and read the owned sections in it.
 2. Stage a `uci delete` for every section that belongs to a deleted or updated record.
 3. Stage a `uci add` for every target of a created or updated record.
 4. Commit with one `uci apply`.
 
-If any step fails, the provider calls `uci revert` and returns the error; nothing has reached the router config. external-dns retries on its next sync. An update is a delete and an add in the same batch. Records are matched by name and type.
+If any step before the commit fails, the provider calls `uci revert` in the batch's session and returns the error, so nothing of the batch reaches the router config. If rpcd drops the session in the middle of the batch, the staged changes go with it and the batch fails the same way; it never continues in another session, which would commit only part of it. An apply that answers "no data" after changes were staged is an error for the same reason. external-dns retries on its next sync. An update is a delete and an add in the same batch. Records are matched by name and type, and a section someone else deleted in the meantime counts as deleted.
 
-Batches are serialized, because the client shares one rpcd session and concurrent batches would commit or revert each other's staged changes.
+Batches are serialized with each other and with reading records, so that a batch deletes exactly the sections it read.
 
 ## What dnsmasq does with it
 
@@ -62,7 +62,7 @@ The end-to-end tests assert that an address change leaves the dnsmasq process ru
 
 ## Adjusting endpoints
 
-Before external-dns computes its plan it lets the provider adjust the desired records. The provider drops the ones the router cannot serve and clears TTLs. Without that, external-dns would see a difference between what it wants and what the router reports on every sync and plan the same change forever.
+Before external-dns computes its plan it lets the provider adjust the desired records. The provider drops the ones the router cannot serve or the domain filter excludes, and clears what the router does not store: TTLs, provider-specific properties and the trailing dot of a CNAME target. Every field external-dns compares then matches what the router reports, so after the first sync the plan is empty. A test runs the external-dns planner in a loop to check this.
 
 ## Health
 

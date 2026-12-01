@@ -29,14 +29,14 @@ Test the login by hand with the `curl` command from [Router Setup](../configurat
 | --- | --- |
 | `failed to add ... section` or `failed to delete ... record` with `ubus status 6` | The ACL lacks `add` or `delete` in the `write` list, or the login lacks the `write` entry. |
 | `failed to apply dhcp config` with `ubus status 6` | The ACL lacks `apply`. |
-| `failed to revert staged uci changes` | The ACL lacks `revert`. Staged changes from a failed batch may be committed with the next one. |
+| `failed to revert staged uci changes` | The ACL lacks `revert`. The failed batch's changes stay staged in its own session; later batches use new sessions and do not commit them. |
 | `unsupported record` | external-dns asked for a record the router cannot serve. See below. |
 
 A failed batch changes nothing on the router. external-dns retries it on the next sync.
 
 ## A record is not created
 
-- `skipping record the router cannot serve` in the log: the record is a type other than A, AAAA or CNAME, has a wildcard name, or is a CNAME with more than one target. See [DNS Record Types](../reference/dns-records.md).
+- `skipping record the router cannot serve or the domain filter excludes` in the log: the record is a type other than A, AAAA or CNAME, its name or CNAME target is not a host name (a wildcard, for example), its name is outside `WEBHOOK_DOMAIN_FILTER`, it has a set identifier, an A or AAAA target is not an address of that family, or it is a CNAME with more than one target. See [DNS Record Types](../reference/dns-records.md).
 - Nothing in the log: external-dns did not ask for it. Check the external-dns container log, its `sources` and `domainFilters`.
 - external-dns runs with the TXT registry: set `registry: noop`.
 

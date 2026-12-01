@@ -134,6 +134,7 @@ nav:
       - development/index.md
       - Development Setup: development/setup.md
       - Architecture: development/architecture.md
+      - Testing: development/testing.md
       - Contributing: development/contributing.md
   - Reference:
       - reference/index.md
