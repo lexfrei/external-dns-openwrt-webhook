@@ -38,6 +38,9 @@ const (
 	// on every section it adds. TestOwnershipContract pins it. dnsmasq's
 	// init script ignores options it does not know.
 	ownerOption = "external_dns"
+
+	maxHostnameLength = 253
+	maxLabelLength    = 63
 )
 
 // Caller invokes a ubus object method; *ubus.Client implements it.
@@ -214,11 +217,11 @@ func sectionsToCreate(endpoints []*endpoint.Endpoint, ownerID string) ([]newSect
 }
 
 // supported reports whether dnsmasq can serve the endpoint from a domain or
-// cname section: no wildcards (hosts files have none), one target per alias,
-// and addresses of the record's family, so that parseSection reads back the
-// record that was written.
+// cname section: a hostname, one target per alias, and addresses of the
+// record's family, so that parseSection reads back the record that was
+// written.
 func supported(endp *endpoint.Endpoint) bool {
-	if strings.HasPrefix(endp.DNSName, "*") || len(endp.Targets) == 0 {
+	if !isHostname(endp.DNSName) || len(endp.Targets) == 0 {
 		return false
 	}
 
@@ -227,13 +230,46 @@ func supported(endp *endpoint.Endpoint) bool {
 		return !slices.ContainsFunc(endp.Targets, func(target string) bool {
 			addr, err := netip.ParseAddr(target)
 
-			return err != nil || addr.Is4() != (endp.RecordType == endpoint.RecordTypeA)
+			return err != nil || addr.Zone() != "" || addr.Is4() != (endp.RecordType == endpoint.RecordTypeA)
 		})
 	case endpoint.RecordTypeCNAME:
-		return len(endp.Targets) == 1
+		return len(endp.Targets) == 1 && isHostname(endp.Targets[0])
 	default:
 		return false
 	}
+}
+
+// isHostname is the name contract: every name and CNAME target the provider
+// writes passes it, because the dnsmasq init script copies both verbatim into
+// dnsmasq's config and hosts files, where a newline or a comma would start a
+// directive of its own. The grammar is RFC 1123 host name syntax plus "_",
+// which external-dns uses in names such as _acme-challenge: dot-separated
+// labels of 1 to 63 ASCII letters, digits, "-" or "_", none starting or
+// ending with "-", 253 characters in all, and an optional trailing dot.
+// TestApplyChanges_RejectsNamesThatAreNotHostnames pins it.
+func isHostname(name string) bool {
+	name = normalize(name)
+	if name == "" || len(name) > maxHostnameLength {
+		return false
+	}
+
+	for label := range strings.SplitSeq(name, ".") {
+		if label == "" || len(label) > maxLabelLength || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+
+		for _, char := range []byte(label) {
+			if !isLabelByte(char) {
+				return false
+			}
+		}
+	}
+
+	return true
+}
+
+func isLabelByte(char byte) bool {
+	return char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || char == '-' || char == '_'
 }
 
 func normalize(name string) string {
