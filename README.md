@@ -33,6 +33,7 @@ Full documentation: <https://openwrt-edns.lexfrei.dev>
 - Only the default dnsmasq instance is managed.
 - An A or AAAA change makes dnsmasq re-read its hosts file without a restart. A CNAME change restarts dnsmasq, which interrupts DNS and DHCP for a moment.
 - Requests larger than 5 MB are rejected.
+- A batch takes about 13 ms per record on a consumer ARM router (measured, not guaranteed), so about a thousand changes per batch fit in external-dns's default webhook timeout. See [DNS Record Types](docs/reference/dns-records.md#batch-size).
 
 ## Router setup
 

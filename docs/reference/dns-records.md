@@ -55,6 +55,10 @@ dnsmasq limits what a CNAME can do:
 
 Because TXT records are not supported, the TXT registry of external-dns cannot be used. See [external-dns Integration](../guides/external-dns.md#registry).
 
+## Batch size
+
+A batch stages one uci call per section, so its duration grows with the number of changes. Measured on a consumer ARM router over the LAN: creating 200 A records in one batch took 2.6 seconds and deleting them 2.7 seconds, about 13 milliseconds per record; reading 200 records took 0.03 seconds. external-dns abandons a webhook request after its read and write timeouts, 15 seconds in all by default (`--webhook-provider-read-timeout`, `--webhook-provider-write-timeout`), so on such hardware about a thousand changes in one batch is the practical ceiling. These figures are a measurement on one router, not a guarantee; slower routers and busier networks lower the ceiling.
+
 ## Ownership
 
 The `external_dns` option holds the owner ID of the webhook instance that created the section (`WEBHOOK_OPENWRT_OWNER_ID`, default `external-dns`). dnsmasq ignores the option.
