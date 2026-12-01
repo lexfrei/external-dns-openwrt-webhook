@@ -217,11 +217,12 @@ func sectionsToCreate(endpoints []*endpoint.Endpoint, ownerID string) ([]newSect
 }
 
 // supported reports whether dnsmasq can serve the endpoint from a domain or
-// cname section: a hostname, one target per alias, and addresses of the
-// record's family, so that parseSection reads back the record that was
+// cname section: a hostname, no set identifier (dnsmasq has no routing
+// policies, and Records could not return one), one target per alias, and
+// addresses of the record's family, so that parseSection reads back the record that was
 // written.
 func supported(endp *endpoint.Endpoint) bool {
-	if !isHostname(endp.DNSName) || len(endp.Targets) == 0 {
+	if !isHostname(endp.DNSName) || len(endp.Targets) == 0 || endp.SetIdentifier != "" {
 		return false
 	}
 
@@ -276,9 +277,11 @@ func normalize(name string) string {
 	return strings.TrimSuffix(name, ".")
 }
 
-// AdjustEndpoints drops what the router cannot serve and clears TTLs, which
-// dnsmasq does not store per record; otherwise external-dns would plan the
-// same change on every sync.
+// AdjustEndpoints drops what the router cannot serve and clears what it does
+// not store: the TTL, provider-specific properties and the trailing dot of a
+// CNAME target. external-dns compares
+// both with what Records returns, so a value Records cannot return would make
+// it plan the same update on every sync. TestSyncConverges pins this.
 func (p *Provider) AdjustEndpoints(endpoints []*endpoint.Endpoint) ([]*endpoint.Endpoint, error) {
 	adjusted := make([]*endpoint.Endpoint, 0, len(endpoints))
 
@@ -291,6 +294,12 @@ func (p *Provider) AdjustEndpoints(endpoints []*endpoint.Endpoint) ([]*endpoint.
 		}
 
 		endp.RecordTTL = 0
+		endp.ProviderSpecific = nil
+
+		if endp.RecordType == endpoint.RecordTypeCNAME {
+			endp.Targets = endpoint.Targets{normalize(endp.Targets[0])}
+		}
+
 		adjusted = append(adjusted, endp)
 	}
 
