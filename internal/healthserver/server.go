@@ -1,11 +1,13 @@
 package healthserver
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"sync"
 	"time"
 
+	"github.com/cockroachdb/errors"
 	"github.com/lexfrei/external-dns-openwrt-webhook/api/health"
 	"github.com/lexfrei/external-dns-openwrt-webhook/internal/dnsmetrics"
 	"github.com/lexfrei/external-dns-openwrt-webhook/internal/provider"
@@ -20,7 +22,10 @@ type readinessCache struct {
 	mu        sync.RWMutex
 }
 
-const readinessCacheTTL = 30 * time.Second
+const (
+	readinessCacheTTL     = 30 * time.Second
+	readinessCheckTimeout = 10 * time.Second
+)
 
 // Server serves liveness, readiness and metrics.
 type Server struct {
@@ -48,6 +53,10 @@ func (s *Server) Liveness(w http.ResponseWriter, _ *http.Request) {
 // result is cached for readinessCacheTTL, and concurrent requests share one
 // check.
 func (s *Server) Readiness(w http.ResponseWriter, r *http.Request) {
+	// The check runs once for every probe waiting in singleflight, so no
+	// single probe's cancellation may end it.
+	ctx := context.WithoutCancel(r.Context())
+
 	// The cache is read inside singleflight, so a caller cannot miss a
 	// result that another caller is about to store.
 	result, _, _ := s.checkGroup.Do("readiness", func() (any, error) {
@@ -55,7 +64,7 @@ func (s *Server) Readiness(w http.ResponseWriter, r *http.Request) {
 			return cached, nil
 		}
 
-		return s.checkProviderReadiness(r), nil
+		return s.checkProviderReadiness(ctx), nil
 	})
 
 	isReady, _ := result.(bool)
@@ -91,8 +100,16 @@ func (s *Server) getCachedReadiness() (bool, bool) {
 	return false, false
 }
 
-func (s *Server) checkProviderReadiness(r *http.Request) bool {
-	_, err := s.provider.Records(r.Context())
+// checkProviderReadiness does not cache a check that was cut short: it says
+// nothing about the router.
+func (s *Server) checkProviderReadiness(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, readinessCheckTimeout)
+	defer cancel()
+
+	_, err := s.provider.Records(ctx)
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return false
+	}
 
 	s.readinessCache.mu.Lock()
 	s.readinessCache.isReady = (err == nil)
