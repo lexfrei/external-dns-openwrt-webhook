@@ -6,7 +6,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"io"
 	"net/http"
 	"strconv"
@@ -167,7 +168,7 @@ type rpcRequest struct {
 }
 
 type rpcResponse struct {
-	Result []json.RawMessage `json:"result"`
+	Result []jsontext.Value `json:"result"`
 	Error  *struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
@@ -194,6 +195,14 @@ func (c *Client) call(ctx context.Context, session, object, method string, args,
 	return errors.Wrapf(err, "ubus call %s.%s", object, method)
 }
 
+// lenientUTF8 lets replies carry invalid UTF-8: rpcd returns option values
+// byte for byte, and one hand-made section with such bytes must not make
+// every read of the config fail. Requests stay strict, so a value that cannot
+// be sent unchanged is an error instead of a silent U+FFFD.
+//
+//nolint:gochecknoglobals // a constant option value
+var lenientUTF8 = jsontext.AllowInvalidUTF8(true)
+
 func (c *Client) post(ctx context.Context, body []byte) (*rpcResponse, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -215,7 +224,7 @@ func (c *Client) post(ctx context.Context, body []byte) (*rpcResponse, error) {
 
 	var response rpcResponse
 
-	err = json.NewDecoder(io.LimitReader(httpResponse.Body, maxResponseSize)).Decode(&response)
+	err = json.UnmarshalRead(io.LimitReader(httpResponse.Body, maxResponseSize), &response, lenientUTF8)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to decode response")
 	}
@@ -238,7 +247,7 @@ func decode(response *rpcResponse, out any) error {
 
 	var status StatusError
 
-	err := json.Unmarshal(response.Result[0], &status)
+	err := json.Unmarshal(response.Result[0], &status, lenientUTF8)
 	if err != nil {
 		return errors.Wrap(err, "failed to decode status")
 	}
@@ -251,5 +260,5 @@ func decode(response *rpcResponse, out any) error {
 		return nil
 	}
 
-	return errors.Wrap(json.Unmarshal(response.Result[1], out), "failed to decode data")
+	return errors.Wrap(json.Unmarshal(response.Result[1], out, lenientUTF8), "failed to decode data")
 }

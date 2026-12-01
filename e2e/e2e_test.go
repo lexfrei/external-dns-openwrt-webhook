@@ -7,7 +7,8 @@ package e2e_test
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"io"
 	"net/http"
 	"os"
@@ -471,7 +472,7 @@ func TestRPCDDropsSessionsIdleForTheirTimeout(t *testing.T) {
 	})
 
 	var reply struct {
-		Result []json.RawMessage `json:"result"`
+		Result []jsontext.Value `json:"result"`
 	}
 
 	require.NoError(t, json.Unmarshal([]byte(login), &reply), login)
@@ -496,4 +497,18 @@ func TestRPCDDropsSessionsIdleForTheirTimeout(t *testing.T) {
 
 	time.Sleep(4 * time.Second)
 	assert.Contains(t, get(), "-32002", "the session outlived its idle timeout")
+}
+
+// rpcd returns option values byte for byte. A section made by hand with
+// bytes that are not UTF-8 must not make reading the records fail.
+//
+//nolint:paralleltest // one scenario against one shared router
+func TestReadsSurviveInvalidUTF8OnTheRouter(t *testing.T) {
+	prov := newProvider(connect(t))
+
+	router(t, `uci set dhcp.badbytes=domain; uci set dhcp.badbytes.name="$(printf 'bad\377.e2e.example.com')"; uci set dhcp.badbytes.ip=192.0.2.77; uci commit dhcp`)
+	t.Cleanup(func() { router(t, "uci delete dhcp.badbytes; uci commit dhcp") })
+
+	_, err := prov.Records(t.Context())
+	require.NoError(t, err)
 }

@@ -1,7 +1,8 @@
 package provider_test
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"io/fs"
 	"maps"
 	"os"
@@ -38,12 +39,12 @@ type aclGroup struct {
 func decodeACL(t *testing.T, text, source string) map[string]aclGroup {
 	t.Helper()
 
-	decoder := json.NewDecoder(strings.NewReader(text))
-	decoder.DisallowUnknownFields()
-
 	var acl map[string]aclGroup
 
-	require.NoError(t, decoder.Decode(&acl), source)
+	// UnmarshalDecode reads the first JSON value and leaves the rest of a
+	// documentation page alone.
+	err := json.UnmarshalDecode(jsontext.NewDecoder(strings.NewReader(text)), &acl, json.RejectUnknownMembers(true))
+	require.NoError(t, err, source)
 
 	return acl
 }

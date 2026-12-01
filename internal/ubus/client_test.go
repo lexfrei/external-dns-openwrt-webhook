@@ -1,7 +1,8 @@
 package ubus_test
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -45,12 +46,12 @@ func (f *fakeRouter) ServeHTTP(writer http.ResponseWriter, request *http.Request
 	defer f.mu.Unlock()
 
 	var req struct {
-		ID     int               `json:"id"`
-		Method string            `json:"method"`
-		Params []json.RawMessage `json:"params"`
+		ID     int              `json:"id"`
+		Method string           `json:"method"`
+		Params []jsontext.Value `json:"params"`
 	}
 
-	if request.URL.Path != "/ubus" || json.NewDecoder(request.Body).Decode(&req) != nil || len(req.Params) != 4 {
+	if request.URL.Path != "/ubus" || json.UnmarshalRead(request.Body, &req) != nil || len(req.Params) != 4 {
 		http.Error(writer, "bad request", http.StatusBadRequest)
 
 		return
@@ -275,4 +276,55 @@ func TestSession_AsksForAShortIdleTimeout(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, []any{nil, float64(60)}, router.timeouts)
+}
+
+// Invalid UTF-8 cannot be sent unchanged, and replacing it with U+FFFD would
+// write a value other than the one asked for; the call fails before it is
+// made.
+func TestCall_RefusesToSendInvalidUTF8(t *testing.T) {
+	t.Parallel()
+
+	router, client := newFake(t)
+
+	err := client.Call(t.Context(), "uci", "add", map[string]any{"values": map[string]string{"name": "bad\xffname"}}, nil)
+
+	require.Error(t, err)
+	assert.Empty(t, router.calls)
+}
+
+// rpcd returns option values byte for byte, and a section made by hand can
+// hold bytes that are not UTF-8. One such section must not make every read
+// of the config fail.
+func TestCall_ReadsRepliesWithInvalidUTF8(t *testing.T) {
+	t.Parallel()
+
+	_, client := newFake(t, "\"result\":[0,{\"values\":{\"cfg01\":{\"name\":\"bad\xffname\"}}}]")
+
+	var out struct {
+		Values map[string]map[string]any `json:"values"`
+	}
+
+	require.NoError(t, client.Call(t.Context(), "uci", "get", dhcpConfig, &out))
+	assert.Equal(t, "bad�name", out.Values["cfg01"]["name"])
+}
+
+func TestCall_RejectsMalformedReplies(t *testing.T) {
+	t.Parallel()
+
+	for name, reply := range map[string]string{
+		// A second JSON value after the reply means the stream is not what
+		// rpcd sent.
+		"trailing value": `"result":[0,{}]}{"x":1`,
+		// rpcd's keys match the struct tags exactly; a reply that differs
+		// only in case is not rpcd's.
+		"key in another case": `"RESULT":[0,{}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			_, client := newFake(t, reply)
+
+			require.Error(t, client.Call(t.Context(), "uci", "get", dhcpConfig, nil))
+		})
+	}
 }
