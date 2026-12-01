@@ -1,0 +1,371 @@
+package provider_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"strconv"
+	"testing"
+
+	"github.com/cockroachdb/errors"
+	"github.com/lexfrei/external-dns-openwrt-webhook/internal/provider"
+	"github.com/lexfrei/external-dns-openwrt-webhook/internal/ubus"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/external-dns/endpoint"
+	"sigs.k8s.io/external-dns/plan"
+)
+
+const (
+	owner      = "external-dns"
+	otherOwner = "someone-else"
+
+	typeDomain = "domain"
+	typeCNAME  = "cname"
+	keyType    = ".type"
+	keyIP      = "ip"
+	keyOwner   = "external_dns"
+	callApply  = "uci.apply"
+
+	appName = "app.example.com"
+	ipv4One = "192.0.2.10"
+	ipv4Two = "192.0.2.11"
+	ipv6One = "2001:db8::10"
+)
+
+var errInjected = errors.New("injected failure")
+
+type section map[string]any
+
+// fakeUCI emulates the rpcd uci object: add and delete are staged per
+// session and become visible in committed only after apply.
+type fakeUCI struct {
+	committed map[string]section
+	staged    map[string]section
+	nextID    int
+	calls     []string
+	failOn    string // "uci.add#2" fails the second uci.add
+	seen      map[string]int
+}
+
+func newFakeUCI(sections ...section) *fakeUCI {
+	fake := &fakeUCI{committed: map[string]section{}, seen: map[string]int{}}
+
+	for _, sec := range sections {
+		fake.nextID++
+		fake.committed["cfg"+strconv.Itoa(fake.nextID)] = sec
+	}
+
+	fake.staged = maps.Clone(fake.committed)
+
+	return fake
+}
+
+func domain(name, ip, marker string) section {
+	sec := section{keyType: typeDomain, "name": name, keyIP: ip}
+	if marker != "" {
+		sec[keyOwner] = marker
+	}
+
+	return sec
+}
+
+func cname(alias, target, marker string) section {
+	return section{keyType: typeCNAME, "cname": alias, "target": target, keyOwner: marker}
+}
+
+func (f *fakeUCI) Call(_ context.Context, object, method string, args, out any) error {
+	name := object + "." + method
+	f.calls = append(f.calls, name)
+	f.seen[name]++
+
+	if f.failOn == name+"#"+strconv.Itoa(f.seen[name]) {
+		return errInjected
+	}
+
+	raw, _ := json.Marshal(args)
+
+	var req struct {
+		Config   string  `json:"config"`
+		Type     string  `json:"type"`
+		Section  string  `json:"section"`
+		Values   section `json:"values"`
+		Rollback *bool   `json:"rollback"`
+	}
+
+	_ = json.Unmarshal(raw, &req)
+
+	var reply any
+
+	switch name {
+	case "uci.get":
+		reply = map[string]any{"values": f.staged}
+	case "uci.add":
+		f.nextID++
+		id := "cfg" + strconv.Itoa(f.nextID)
+		req.Values[keyType] = req.Type
+		f.staged[id] = req.Values
+		reply = map[string]any{"section": id}
+	case "uci.delete":
+		if _, ok := f.staged[req.Section]; !ok {
+			return ubus.ErrNotFound
+		}
+
+		delete(f.staged, req.Section)
+	case "uci.revert":
+		f.staged = maps.Clone(f.committed)
+	case callApply:
+		if req.Rollback == nil || *req.Rollback {
+			return errors.New("apply must be called with rollback=false")
+		}
+
+		if maps.EqualFunc(f.staged, f.committed, maps.Equal) {
+			return ubus.ErrNoData
+		}
+
+		f.committed = maps.Clone(f.staged)
+	default:
+		return errors.Newf("unexpected call %s", name)
+	}
+
+	if req.Config != "dhcp" && name != callApply {
+		return errors.Newf("%s called with config %q", name, req.Config)
+	}
+
+	if out != nil && reply != nil {
+		raw, _ = json.Marshal(reply)
+
+		return errors.Wrap(json.Unmarshal(raw, out), "failed to decode reply")
+	}
+
+	return nil
+}
+
+func (f *fakeUCI) count(call string) int { return f.seen[call] }
+
+// owned returns "type name target" for every committed section with the marker.
+func (f *fakeUCI) owned(marker any) []string {
+	var result []string
+
+	for _, sec := range f.committed {
+		if sec[keyOwner] != marker {
+			continue
+		}
+
+		if sec[keyType] == typeDomain {
+			result = append(result, fmt.Sprintf("domain %v %v", sec["name"], sec[keyIP]))
+		} else {
+			result = append(result, fmt.Sprintf("cname %v %v", sec["cname"], sec["target"]))
+		}
+	}
+
+	return result
+}
+
+func newProvider(fake *fakeUCI, filters ...string) *provider.Provider {
+	return provider.New(fake, owner, endpoint.NewDomainFilter(filters))
+}
+
+func ep(name, recordType string, targets ...string) *endpoint.Endpoint {
+	return &endpoint.Endpoint{DNSName: name, RecordType: recordType, Targets: targets}
+}
+
+func TestRecords_ReturnsOnlyOwnedRecordsGroupedByNameAndType(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeUCI(
+		domain(appName, ipv4Two, owner),
+		domain(appName, ipv4One, owner),
+		domain(appName, ipv6One, owner),
+		cname("alias.example.com", appName, owner),
+		domain("manual.example.com", ipv4One, ""),
+		domain("foreign.example.com", ipv4One, otherOwner),
+		section{keyType: "host", "name": "printer", keyIP: ipv4One, keyOwner: owner},
+		section{keyType: "dnsmasq", "domain": "lan"},
+	)
+
+	records, err := newProvider(fake).Records(t.Context())
+
+	require.NoError(t, err)
+	assert.Equal(t, []*endpoint.Endpoint{
+		ep("alias.example.com", endpoint.RecordTypeCNAME, appName),
+		ep(appName, endpoint.RecordTypeA, ipv4One, ipv4Two),
+		ep(appName, endpoint.RecordTypeAAAA, ipv6One),
+	}, records)
+}
+
+func TestRecords_AppliesDomainFilter(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeUCI(
+		domain(appName, ipv4One, owner),
+		domain("app.example.org", ipv4One, owner),
+	)
+
+	records, err := newProvider(fake, "example.org").Records(t.Context())
+
+	require.NoError(t, err)
+	assert.Equal(t, []*endpoint.Endpoint{ep("app.example.org", endpoint.RecordTypeA, ipv4One)}, records)
+}
+
+func TestRecords_PropagatesRouterError(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeUCI()
+	fake.failOn = "uci.get#1"
+
+	_, err := newProvider(fake).Records(t.Context())
+
+	require.ErrorIs(t, err, errInjected)
+}
+
+func TestApplyChanges_CreateMarksSectionsAndAppliesOnce(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeUCI()
+
+	err := newProvider(fake).ApplyChanges(t.Context(), &plan.Changes{Create: []*endpoint.Endpoint{
+		ep(appName, endpoint.RecordTypeA, ipv4One, ipv4Two),
+		ep(appName, endpoint.RecordTypeAAAA, ipv6One),
+		ep("alias.example.com", endpoint.RecordTypeCNAME, appName+"."),
+	}})
+
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{
+		"domain " + appName + " " + ipv4One,
+		"domain " + appName + " " + ipv4Two,
+		"domain " + appName + " " + ipv6One,
+		"cname alias.example.com " + appName,
+	}, fake.owned(owner))
+	assert.Equal(t, 1, fake.count(callApply))
+}
+
+func TestApplyChanges_DeleteMatchesNameAndTypeAndLeavesForeignSections(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeUCI(
+		domain(appName, ipv4One, owner),
+		domain(appName, ipv4Two, owner),
+		domain(appName, ipv6One, owner),
+		domain(appName, ipv4One, ""),
+		domain(appName, ipv4One, otherOwner),
+	)
+
+	err := newProvider(fake).ApplyChanges(t.Context(), &plan.Changes{Delete: []*endpoint.Endpoint{
+		ep(appName, endpoint.RecordTypeA, ipv4One, ipv4Two),
+	}})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"domain " + appName + " " + ipv6One}, fake.owned(owner))
+	assert.Len(t, fake.owned(otherOwner), 1)
+	assert.Len(t, fake.owned(nil), 1)
+}
+
+func TestApplyChanges_UpdateReplacesTargets(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeUCI(domain(appName, ipv4One, owner))
+
+	err := newProvider(fake).ApplyChanges(t.Context(), &plan.Changes{
+		UpdateOld: []*endpoint.Endpoint{ep(appName, endpoint.RecordTypeA, ipv4One)},
+		UpdateNew: []*endpoint.Endpoint{ep(appName, endpoint.RecordTypeA, ipv4Two)},
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"domain " + appName + " " + ipv4Two}, fake.owned(owner))
+	assert.Equal(t, 1, fake.count(callApply))
+}
+
+func TestApplyChanges_FailureRevertsStagedChanges(t *testing.T) {
+	t.Parallel()
+
+	for _, failOn := range []string{"uci.add#2", "uci.delete#1", "uci.apply#1"} {
+		t.Run(failOn, func(t *testing.T) {
+			t.Parallel()
+
+			fake := newFakeUCI(domain("old.example.com", ipv4One, owner))
+			fake.failOn = failOn
+
+			err := newProvider(fake).ApplyChanges(t.Context(), &plan.Changes{
+				Delete: []*endpoint.Endpoint{ep("old.example.com", endpoint.RecordTypeA, ipv4One)},
+				Create: []*endpoint.Endpoint{ep(appName, endpoint.RecordTypeA, ipv4One, ipv4Two)},
+			})
+
+			require.ErrorIs(t, err, errInjected)
+			assert.Equal(t, []string{"domain old.example.com " + ipv4One}, fake.owned(owner))
+			assert.Equal(t, fake.committed, fake.staged)
+			assert.Equal(t, 1, fake.count("uci.revert"))
+		})
+	}
+}
+
+func TestApplyChanges_NothingToDo(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeUCI()
+	prov := newProvider(fake)
+
+	require.NoError(t, prov.ApplyChanges(t.Context(), &plan.Changes{}))
+	assert.Empty(t, fake.calls)
+
+	// Deleting a record that is already gone stages nothing; rpcd answers "no data".
+	require.NoError(t, prov.ApplyChanges(t.Context(), &plan.Changes{
+		Delete: []*endpoint.Endpoint{ep(appName, endpoint.RecordTypeA, ipv4One)},
+	}))
+}
+
+func TestApplyChanges_RejectsUnsupportedRecord(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeUCI()
+
+	err := newProvider(fake).ApplyChanges(t.Context(), &plan.Changes{Create: []*endpoint.Endpoint{
+		ep(appName, endpoint.RecordTypeA, ipv4One),
+		ep(appName, endpoint.RecordTypeTXT, "v=spf1 -all"),
+	}})
+
+	require.Error(t, err)
+	assert.Empty(t, fake.owned(owner))
+}
+
+func TestRecords_RoundTripAfterApply(t *testing.T) {
+	t.Parallel()
+
+	prov := newProvider(newFakeUCI())
+	created := []*endpoint.Endpoint{
+		ep(appName, endpoint.RecordTypeA, ipv4One, ipv4Two),
+		ep(appName, endpoint.RecordTypeAAAA, ipv6One),
+	}
+
+	require.NoError(t, prov.ApplyChanges(t.Context(), &plan.Changes{Create: created}))
+
+	records, err := prov.Records(t.Context())
+
+	require.NoError(t, err)
+	assert.Equal(t, created, records)
+}
+
+func TestAdjustEndpoints_KeepsOnlyWhatDnsmasqCanServe(t *testing.T) {
+	t.Parallel()
+
+	withTTL := ep(appName, endpoint.RecordTypeA, ipv4One)
+	withTTL.RecordTTL = 300
+
+	adjusted, err := newProvider(newFakeUCI()).AdjustEndpoints([]*endpoint.Endpoint{
+		withTTL,
+		ep(appName, endpoint.RecordTypeAAAA, ipv6One),
+		ep("alias.example.com", endpoint.RecordTypeCNAME, appName),
+		ep("two.example.com", endpoint.RecordTypeCNAME, appName, "other.example.com"),
+		ep("*.wild.example.com", endpoint.RecordTypeA, ipv4One),
+		ep(appName, endpoint.RecordTypeTXT, "text"),
+		ep("_sip._tcp.example.com", endpoint.RecordTypeSRV, "0 5 5060 sip.example.com"),
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, []*endpoint.Endpoint{
+		ep(appName, endpoint.RecordTypeA, ipv4One),
+		ep(appName, endpoint.RecordTypeAAAA, ipv6One),
+		ep("alias.example.com", endpoint.RecordTypeCNAME, appName),
+	}, adjusted)
+}

@@ -9,7 +9,7 @@ import (
 
 // DNSProvider defines the interface for DNS record management operations.
 type DNSProvider interface {
-	// Records retrieves all DNS records that match the domain filter.
+	// Records returns the records this provider owns that match the domain filter.
 	Records(ctx context.Context) ([]*endpoint.Endpoint, error)
 
 	ApplyChanges(ctx context.Context, changes *plan.Changes) error

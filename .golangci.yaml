@@ -101,6 +101,7 @@ linters:
           - gocyclo
           - cyclop
           - errcheck
+          - goconst
           - testableexamples
         path: _test\.go
       - linters:

@@ -1,0 +1,327 @@
+// Package provider manages dnsmasq records on an OpenWrt router through the
+// rpcd uci object.
+package provider
+
+import (
+	"cmp"
+	"context"
+	"log/slog"
+	"net/netip"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/cockroachdb/errors"
+	"github.com/lexfrei/external-dns-openwrt-webhook/internal/dnsmetrics"
+	"github.com/lexfrei/external-dns-openwrt-webhook/internal/ubus"
+	"sigs.k8s.io/external-dns/endpoint"
+	"sigs.k8s.io/external-dns/plan"
+)
+
+const (
+	uciObject  = "uci"
+	uciConfig  = "dhcp"
+	argConfig  = "config"
+	typeDomain = "domain"
+	typeCNAME  = "cname"
+
+	// Option that marks a section as managed by this provider; its value is the owner ID.
+	// dnsmasq's init script ignores options it does not know.
+	ownerOption = "external_dns"
+)
+
+// Caller invokes a ubus object method; *ubus.Client implements it.
+type Caller interface {
+	Call(ctx context.Context, object, method string, args, out any) error
+}
+
+// Provider implements DNSProvider on top of /etc/config/dhcp.
+type Provider struct {
+	client  Caller
+	ownerID string
+	filter  endpoint.DomainFilterInterface
+
+	// rpcd stages uci changes per session and the client shares one session,
+	// so concurrent batches would commit or revert each other's changes.
+	mu sync.Mutex
+}
+
+// New returns a provider that manages only the sections marked with ownerID.
+func New(client Caller, ownerID string, filter endpoint.DomainFilterInterface) *Provider {
+	return &Provider{client: client, ownerID: ownerID, filter: filter}
+}
+
+// record is one owned uci section: a single name-to-target mapping.
+type record struct {
+	section    string
+	name       string
+	recordType string
+	target     string
+}
+
+// Records returns the records owned by this provider that match the domain filter.
+func (p *Provider) Records(ctx context.Context) ([]*endpoint.Endpoint, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	records, err := p.owned(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	var endpoints []*endpoint.Endpoint
+
+	counts := map[string]float64{}
+
+	for _, rec := range records {
+		if !p.filter.Match(rec.name) {
+			continue
+		}
+
+		counts[rec.recordType]++
+
+		last := len(endpoints) - 1
+		if last >= 0 && endpoints[last].DNSName == rec.name && endpoints[last].RecordType == rec.recordType {
+			endpoints[last].Targets = append(endpoints[last].Targets, rec.target)
+
+			continue
+		}
+
+		endpoints = append(endpoints, &endpoint.Endpoint{
+			DNSName:    rec.name,
+			RecordType: rec.recordType,
+			Targets:    endpoint.Targets{rec.target},
+		})
+	}
+
+	dnsmetrics.DNSRecordsManaged.Reset()
+
+	for recordType, count := range counts {
+		dnsmetrics.DNSRecordsManaged.WithLabelValues(recordType).Set(count)
+	}
+
+	return endpoints, nil
+}
+
+func parseSection(options map[string]any) (record, bool) {
+	str := func(key string) string {
+		value, _ := options[key].(string)
+
+		return value
+	}
+
+	switch options[".type"] {
+	case typeDomain:
+		addr, err := netip.ParseAddr(str("ip"))
+		if err != nil || str("name") == "" {
+			return record{}, false
+		}
+
+		recordType := endpoint.RecordTypeAAAA
+		if addr.Is4() {
+			recordType = endpoint.RecordTypeA
+		}
+
+		return record{name: str("name"), recordType: recordType, target: str("ip")}, true
+	case typeCNAME:
+		if str("cname") == "" || str("target") == "" {
+			return record{}, false
+		}
+
+		return record{name: str("cname"), recordType: endpoint.RecordTypeCNAME, target: str("target")}, true
+	default:
+		return record{}, false
+	}
+}
+
+// ApplyChanges stages every deletion and creation in the rpcd session and
+// commits them with a single uci apply, so dnsmasq reloads once per batch and
+// a failed batch leaves the router untouched.
+func (p *Provider) ApplyChanges(ctx context.Context, changes *plan.Changes) error {
+	dnsmetrics.DNSChangesApplied.WithLabelValues("create").Observe(float64(len(changes.Create)))
+	dnsmetrics.DNSChangesApplied.WithLabelValues("update").Observe(float64(len(changes.UpdateNew)))
+	dnsmetrics.DNSChangesApplied.WithLabelValues("delete").Observe(float64(len(changes.Delete)))
+
+	toDelete := slices.Concat(changes.Delete, changes.UpdateOld)
+	toCreate := slices.Concat(changes.UpdateNew, changes.Create)
+
+	if len(toDelete)+len(toCreate) == 0 {
+		return nil
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	start := time.Now()
+	err := p.stageAndApply(ctx, toDelete, toCreate)
+	status := "success"
+
+	if err != nil {
+		status = "error"
+
+		// The request context may already be cancelled; the staged delta must not outlive it.
+		revertErr := p.client.Call(context.WithoutCancel(ctx), uciObject, "revert", map[string]any{argConfig: uciConfig}, nil)
+		if revertErr != nil && !errors.Is(revertErr, ubus.ErrNoData) {
+			slog.ErrorContext(ctx, "failed to revert staged uci changes", "error", revertErr)
+		}
+	}
+
+	dnsmetrics.DNSOperationsTotal.WithLabelValues("apply", status).Inc()
+	dnsmetrics.DNSOperationDuration.WithLabelValues("apply").Observe(time.Since(start).Seconds())
+
+	return err
+}
+
+type newSection struct {
+	sectionType string
+	values      map[string]string
+}
+
+func sectionsToCreate(endpoints []*endpoint.Endpoint, ownerID string) ([]newSection, error) {
+	var sections []newSection
+
+	for _, endp := range endpoints {
+		if !supported(endp) {
+			return nil, errors.Newf("unsupported record %s %s with %d targets", endp.RecordType, endp.DNSName, len(endp.Targets))
+		}
+
+		for _, target := range endp.Targets {
+			if endp.RecordType == endpoint.RecordTypeCNAME {
+				sections = append(sections, newSection{typeCNAME, map[string]string{
+					"cname": normalize(endp.DNSName), "target": normalize(target), ownerOption: ownerID,
+				}})
+
+				continue
+			}
+
+			sections = append(sections, newSection{typeDomain, map[string]string{
+				"name": normalize(endp.DNSName), "ip": target, ownerOption: ownerID,
+			}})
+		}
+	}
+
+	return sections, nil
+}
+
+// supported reports whether dnsmasq can serve the endpoint from a domain or
+// cname section: no wildcards (hosts files have none) and one target per alias.
+func supported(endp *endpoint.Endpoint) bool {
+	if strings.HasPrefix(endp.DNSName, "*") || len(endp.Targets) == 0 {
+		return false
+	}
+
+	switch endp.RecordType {
+	case endpoint.RecordTypeA, endpoint.RecordTypeAAAA:
+		return true
+	case endpoint.RecordTypeCNAME:
+		return len(endp.Targets) == 1
+	default:
+		return false
+	}
+}
+
+func normalize(name string) string {
+	return strings.TrimSuffix(name, ".")
+}
+
+// AdjustEndpoints drops what the router cannot serve and clears TTLs, which
+// dnsmasq does not store per record; otherwise external-dns would plan the
+// same change on every sync.
+func (p *Provider) AdjustEndpoints(endpoints []*endpoint.Endpoint) ([]*endpoint.Endpoint, error) {
+	adjusted := make([]*endpoint.Endpoint, 0, len(endpoints))
+
+	for _, endp := range endpoints {
+		if !supported(endp) {
+			slog.Warn("skipping record the router cannot serve",
+				"name", endp.DNSName, "type", endp.RecordType, "targets", len(endp.Targets))
+
+			continue
+		}
+
+		endp.RecordTTL = 0
+		adjusted = append(adjusted, endp)
+	}
+
+	return adjusted, nil
+}
+
+// owned reads the dhcp config and returns the provider's sections sorted by
+// name, type and target, so that equal name and type are adjacent.
+func (p *Provider) owned(ctx context.Context) ([]record, error) {
+	var reply struct {
+		Values map[string]map[string]any `json:"values"`
+	}
+
+	err := p.client.Call(ctx, uciObject, "get", map[string]any{argConfig: uciConfig}, &reply)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to read dhcp config")
+	}
+
+	var records []record
+
+	for sectionID, options := range reply.Values {
+		if options[ownerOption] != p.ownerID {
+			continue
+		}
+
+		rec, ok := parseSection(options)
+		if !ok {
+			continue
+		}
+
+		rec.section = sectionID
+		records = append(records, rec)
+	}
+
+	slices.SortFunc(records, func(a, b record) int {
+		return cmp.Or(
+			cmp.Compare(a.name, b.name),
+			cmp.Compare(a.recordType, b.recordType),
+			cmp.Compare(a.target, b.target),
+		)
+	})
+
+	return records, nil
+}
+
+func (p *Provider) stageAndApply(ctx context.Context, toDelete, toCreate []*endpoint.Endpoint) error {
+	sections, err := sectionsToCreate(toCreate, p.ownerID)
+	if err != nil {
+		return err
+	}
+
+	existing, err := p.owned(ctx)
+	if err != nil {
+		return err
+	}
+
+	for _, rec := range existing {
+		if !slices.ContainsFunc(toDelete, func(endp *endpoint.Endpoint) bool {
+			return normalize(endp.DNSName) == rec.name && endp.RecordType == rec.recordType
+		}) {
+			continue
+		}
+
+		err = p.client.Call(ctx, uciObject, "delete", map[string]any{argConfig: uciConfig, "section": rec.section}, nil)
+		if err != nil {
+			return errors.Wrapf(err, "failed to delete %s record %s", rec.recordType, rec.name)
+		}
+	}
+
+	for _, sec := range sections {
+		args := map[string]any{argConfig: uciConfig, "type": sec.sectionType, "values": sec.values}
+
+		err = p.client.Call(ctx, uciObject, "add", args, nil)
+		if err != nil {
+			return errors.Wrapf(err, "failed to add %s section %v", sec.sectionType, sec.values)
+		}
+	}
+
+	err = p.client.Call(ctx, uciObject, "apply", map[string]any{"rollback": false}, nil)
+	if err != nil && !errors.Is(err, ubus.ErrNoData) {
+		return errors.Wrap(err, "failed to apply dhcp config")
+	}
+
+	return nil
+}

@@ -10,28 +10,28 @@ const (
 
 //nolint:gochecknoglobals // Prometheus metrics must be global
 var (
-	// DNSOperationsTotal tracks the total number of DNS operations (create/update/delete).
+	// DNSOperationsTotal counts batches by status.
 	DNSOperationsTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "dns_operations_total",
-			Help:      "Total number of DNS operations",
+			Help:      "Total number of change batches applied to the router",
 		},
-		[]string{labelOperation, "status"}, // operation: create/update/delete, status: success/error
+		[]string{labelOperation, "status"}, // operation: apply, status: success/error
 	)
 
-	// DNSOperationDuration tracks the duration of DNS operations.
+	// DNSOperationDuration tracks how long a batch takes to stage and commit.
 	DNSOperationDuration = prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Namespace: namespace,
 			Name:      "dns_operation_duration_seconds",
-			Help:      "Duration of DNS operations in seconds",
+			Help:      "Duration of applying a change batch in seconds",
 			Buckets:   prometheus.DefBuckets,
 		},
-		[]string{labelOperation}, // operation: create/update/delete
+		[]string{labelOperation}, // operation: apply
 	)
 
-	// DNSRecordsManaged counts records by type as of the last read, one per target.
+	// DNSRecordsManaged counts records by type as of the last Records call, one per target.
 	DNSRecordsManaged = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Namespace: namespace,
