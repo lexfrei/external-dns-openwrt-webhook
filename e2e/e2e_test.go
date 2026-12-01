@@ -360,6 +360,81 @@ func TestBatchSessionsAskForAShortIdleTimeout(t *testing.T) {
 	assert.Equal(t, short+2*batches, sessionsWithTimeout(t, "60"))
 }
 
+const (
+	foreignSession = "foreign-session.e2e.example.com"
+	foreignCLI     = "foreign-cli.e2e.example.com"
+)
+
+// stageForeignChanges leaves two changes pending that are not the
+// provider's: one staged in another rpcd session, as LuCI holds unsaved
+// changes, and one in root's own save directory, as an uncommitted uci set
+// in a shell. It returns the other session's ID.
+func stageForeignChanges(t *testing.T) string {
+	t.Helper()
+
+	sid := strings.TrimSpace(router(t, `sid=$(ubus call session create '{"timeout":600}' | jsonfilter -e '@.ubus_rpc_session')
+ubus call session grant "{\"ubus_rpc_session\":\"$sid\",\"scope\":\"uci\",\"objects\":[[\"dhcp\",\"read\"],[\"dhcp\",\"write\"]]}"
+ubus call uci add "{\"ubus_rpc_session\":\"$sid\",\"config\":\"dhcp\",\"type\":\"domain\",\"values\":{\"name\":\"`+foreignSession+`\",\"ip\":\"192.0.2.98\"}}" >/dev/null
+uci set dhcp.foreigncli=domain
+uci set dhcp.foreigncli.name=`+foreignCLI+`
+uci set dhcp.foreigncli.ip=192.0.2.99
+echo "$sid"`))
+
+	t.Cleanup(func() {
+		router(t, `uci revert dhcp; ubus call session destroy '{"ubus_rpc_session":"`+sid+`"}'`)
+	})
+
+	return sid
+}
+
+// assertForeignChangesPending checks that both foreign changes are still
+// pending where they were made and that neither reached the config file.
+func assertForeignChangesPending(t *testing.T, sid string) {
+	t.Helper()
+
+	// The save directory's name is not the session ID on every release, so
+	// ask rpcd for the session's changes.
+	pending := router(t, `ubus call uci changes '{"ubus_rpc_session":"`+sid+`","config":"dhcp"}'`)
+	assert.Contains(t, pending, foreignSession, "the other session's change")
+	assert.Contains(t, router(t, "uci changes dhcp"), foreignCLI, "root's uncommitted change")
+
+	committed := router(t, "cat /etc/config/dhcp")
+	assert.NotContains(t, committed, foreignSession)
+	assert.NotContains(t, committed, foreignCLI)
+}
+
+// A batch applies and reverts its own session's changes only: changes others
+// have pending on the same config are neither committed nor dropped.
+//
+//nolint:paralleltest // one scenario against one shared router
+func TestBatchesLeaveForeignPendingChangesAlone(t *testing.T) {
+	client := connect(t)
+	record := ep(appName, endpoint.RecordTypeA, ipv4One)
+
+	t.Run("committed batch", func(t *testing.T) {
+		sid := stageForeignChanges(t)
+		prov := newProvider(client)
+
+		require.NoError(t, prov.ApplyChanges(t.Context(), &plan.Changes{Create: []*endpoint.Endpoint{record}}))
+		t.Cleanup(func() {
+			assert.NoError(t, prov.ApplyChanges(context.WithoutCancel(t.Context()), &plan.Changes{Delete: []*endpoint.Endpoint{record}}))
+		})
+
+		assert.Contains(t, router(t, "cat /etc/config/dhcp"), appName, "the batch's own section")
+		assertForeignChangesPending(t, sid)
+	})
+
+	t.Run("reverted batch", func(t *testing.T) {
+		sid := stageForeignChanges(t)
+
+		err := newProvider(applyFails{client}).ApplyChanges(t.Context(), &plan.Changes{Create: []*endpoint.Endpoint{record}})
+		require.ErrorIs(t, err, errApply)
+
+		assert.NotContains(t, router(t, "cat /etc/config/dhcp"), appName)
+		assertForeignChangesPending(t, sid)
+	})
+}
+
 // rpcCall posts one ubus call and returns the raw JSON-RPC reply.
 func rpcCall(t *testing.T, session, object, method string, args map[string]any) string {
 	t.Helper()

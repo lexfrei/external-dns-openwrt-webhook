@@ -25,7 +25,10 @@ import (
 // staged, and ubus.ErrNotFound to delete when the section is gone.
 // hack/rpcd-acl.json grants exactly these calls;
 // TestRPCDContract_ACLGrantsExactlyTheCallsMade pins both, and the e2e test
-// checks the statuses against a real rpcd.
+// checks the statuses against a real rpcd. apply and revert act on the batch
+// session's staged changes only: changes pending in another session, such as
+// unsaved LuCI edits, or in root's own save directory are neither committed
+// nor dropped, as TestBatchesLeaveForeignPendingChangesAlone checks.
 const (
 	uciObject  = "uci"
 	uciConfig  = "dhcp"
