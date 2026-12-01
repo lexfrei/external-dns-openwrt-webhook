@@ -1,0 +1,79 @@
+# AGENTS.md
+
+Guidance for AI coding agents working in this repository. Commits and pull requests follow [CONTRIBUTING.md](CONTRIBUTING.md); read it before committing.
+
+## Working principles
+
+- **A causal claim needs a mechanism.** A failure that appeared after a commit, a bump or a rerun was not thereby caused by it, and matching symptoms prove nothing. Back a root cause with a log line, a reproducer, a bisect or a ruled-out alternative; without one, name at least two hypotheses and what would tell them apart. Check whether a problem predates the change before tying it to the change.
+- **Verify, do not recall.** Versions, CLI flags, API fields, rpcd and uci behaviour and defaults drift faster than a model's training data. Check the upstream source, the documentation at the pinned version, or `--help` before writing code or advice that depends on them. When a problem is not solved after two attempts, stop and research it instead of trying a third variation.
+- **Long flag names.** Commands in docs, scripts, CI and PR text spell options out (`--request`, `--header`, `--file`), so that a reader does not need to know what a short flag means to that tool. An option with no long form is the only exception.
+- **Respect the reader's time.** Lead with the answer or decision. Cut formalities, filler and repeated conclusions; put necessary detail after a short summary.
+- **Public text.** Everything that reaches GitHub (commits, PR and issue bodies, review comments, code comments, docs) is in English. It names no private infrastructure (router addresses, hostnames, internal domains) and none of an agent's private tooling.
+- **A bug fix comes with a regression test** that fails without the fix and exercises the behaviour, not just a single field.
+
+## Project overview
+
+A webhook provider for [external-dns](https://github.com/kubernetes-sigs/external-dns) that manages dnsmasq records on OpenWrt routers. It talks to the router's ubus JSON-RPC endpoint (uhttpd-mod-ubus and rpcd) and edits `/etc/config/dhcp` through the rpcd `uci` object.
+
+| Path | Contents |
+| --- | --- |
+| `cmd/webhook/` | Entry point: configuration, servers, graceful shutdown |
+| `internal/ubus/` | ubus JSON-RPC client: login, session renewal, `StatusError` with `ErrNotFound`, `ErrNoData`, `ErrPermissionDenied` |
+| `internal/provider/` | `Records`, `ApplyChanges`, `AdjustEndpoints`; depends only on the one-method `Caller` interface |
+| `internal/webhookserver/` | external-dns webhook API, `localhost:8888` by default |
+| `internal/healthserver/` | `/healthz`, `/readyz`, `/metrics`, `0.0.0.0:8080` by default |
+| `internal/config/` | Viper configuration, every variable prefixed with `WEBHOOK_` |
+| `internal/dnsmetrics/` | Prometheus metrics |
+| `internal/middleware/` | HTTP request logging |
+| `api/webhook/`, `api/health/` | OpenAPI specs and the oapi-codegen output `generated.go` |
+| `e2e/` | End-to-end tests (build tag `e2e`) against OpenWrt in a container |
+| `hack/` | `e2e.sh` and the rpcd ACL `rpcd-acl.json` |
+| `docs/` | Documentation site (MkDocs); `docs/development/` covers setup and architecture |
+
+## Commands
+
+```bash
+go build -o webhook ./cmd/webhook
+go test -race ./...
+./hack/e2e.sh                          # needs docker; OPENWRT_VERSION=24.10.8 selects the release
+GOTOOLCHAIN=go1.26.6 go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0 run --build-tags=e2e ./...
+npx --yes markdownlint-cli2 "**/*.md"
+```
+
+Lint with the golangci-lint version pinned in `.github/workflows/pr.yaml` and the Go toolchain from `go.mod`; a different version reports a different set of findings. Fix findings in the code; change `.golangci.yaml` only with the reason written next to the change. There is no Makefile.
+
+Regenerate `api/<name>/generated.go` from the repository root after changing `api/<name>/openapi.yaml` (`<name>` is `health` or `webhook`):
+
+```bash
+go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.5.1 --config api/health/.oapi-codegen.yaml api/health/openapi.yaml
+```
+
+## Invariants
+
+- **Ownership.** Every section the provider creates carries `option external_dns '<owner ID>'`. The provider reads, updates and deletes only sections with its own owner ID and never touches anything else in `dhcp`.
+- **One commit per batch.** `ApplyChanges` stages all `uci delete` and `uci add` calls in the rpcd session and commits them with a single `uci apply` (`rollback: false`), so dnsmasq reloads once per batch. On any failure it calls `uci revert`, so a staged delta never leaks into the next batch. Each batch runs in its own rpcd session and never logs in again inside it: losing the session mid-batch is an error, not a retry.
+- **Record types.** Only A, AAAA (one `domain` section per target) and CNAME (one `cname` section, one target) are supported. No TXT or other types, no wildcards, no TTL. `AdjustEndpoints` drops anything else with a warning and zeroes TTLs.
+- **No TXT registry.** external-dns must run with `registry: noop`; ownership lives on the router.
+- **Minimal ACL.** `hack/rpcd-acl.json` is the minimum the provider needs. `hack/e2e.sh` installs that file and the docs quote it; a change to the calls the provider makes updates all of them in the same pull request.
+- **Error contract.** external-dns retries only on 5xx and 429. Return a 4xx only for a request that can never succeed.
+- **Generated code.** Do not edit `api/*/generated.go` by hand.
+
+## Tests
+
+- New tests go in external `_test` packages.
+- Fake the router at the wire level: an `httptest` server for the ubus client, the `Caller` interface with the in-memory `uci` emulation for the provider. No per-method mocks.
+- Behaviour the design relies on (records resolve through dnsmasq, foreign sections stay untouched, ACL scope) gets an assertion in `e2e/`, because the unit-test emulation only knows what it was taught.
+
+## Prose formatting
+
+Markdown files and everything published to GitHub (PR bodies, issue bodies, review comments, release notes) use one continuous line per paragraph and per list item; the renderer wraps. Line breaks stay where they carry meaning: code fences, list items, tables, headings. Commit messages are the exception: wrap the body at about 72 columns.
+
+## What not to do
+
+- Do not edit `api/*/generated.go` or `go.sum` by hand; use oapi-codegen and `go get` / `go mod tidy`.
+- Do not add a third-party router or OpenWrt client library; `internal/ubus` is the client.
+- Do not widen `hack/rpcd-acl.json` beyond what the provider calls.
+- Do not disable a linter or a test to make CI pass.
+- Do not push to `master` or force-push it.
+- Do not credit an AI model or vendor by name, or add a session URL, anywhere; see [CONTRIBUTING.md](CONTRIBUTING.md#ai-attribution).
+- Do not hard-wrap prose in markdown or on GitHub.
