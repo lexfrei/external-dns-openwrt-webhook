@@ -26,8 +26,11 @@ const (
 	typeDomain = "domain"
 	typeCNAME  = "cname"
 
-	// Option that marks a section as managed by this provider; its value is the owner ID.
-	// dnsmasq's init script ignores options it does not know.
+	// ownerOption carries the ownership contract. A section is the provider's
+	// when this option equals the owner ID and parseSection accepts it; the
+	// provider reads and deletes only such sections and writes the option
+	// on every section it adds. TestOwnershipContract pins it. dnsmasq's
+	// init script ignores options it does not know.
 	ownerOption = "external_dns"
 )
 
