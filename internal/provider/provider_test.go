@@ -538,3 +538,22 @@ func TestRecords_LogsInAgainAfterTheSessionExpired(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, records, 1)
 }
+
+// The domain filter limits what the webhook writes even when the caller is
+// not the external-dns that negotiated it, since the API has no
+// authentication.
+func TestApplyChanges_RefusesNamesOutsideTheDomainFilter(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeUCI()
+	prov := newProvider(fake, "example.org")
+	outside := ep(appName, endpoint.RecordTypeA, ipv4One)
+
+	adjusted, err := prov.AdjustEndpoints([]*endpoint.Endpoint{outside, ep("app.example.org", endpoint.RecordTypeA, ipv4One)})
+	require.NoError(t, err)
+	assert.Equal(t, []*endpoint.Endpoint{ep("app.example.org", endpoint.RecordTypeA, ipv4One)}, adjusted)
+
+	err = prov.ApplyChanges(t.Context(), &plan.Changes{Create: []*endpoint.Endpoint{outside}})
+	require.Error(t, err)
+	assert.Empty(t, fake.committed)
+}

@@ -285,17 +285,18 @@ func normalize(name string) string {
 	return strings.TrimSuffix(name, ".")
 }
 
-// AdjustEndpoints drops what the router cannot serve and clears what it does
-// not store: the TTL, provider-specific properties and the trailing dot of a
-// CNAME target. external-dns compares
-// both with what Records returns, so a value Records cannot return would make
-// it plan the same update on every sync. TestSyncConverges pins this.
+// AdjustEndpoints drops what the router cannot serve or the domain filter
+// excludes, and clears what the router does not store: the TTL,
+// provider-specific properties and the trailing dot of a CNAME target.
+// external-dns compares these with what Records returns, so a value Records
+// cannot return would make it plan the same update on every sync.
+// TestSyncConverges pins this.
 func (p *Provider) AdjustEndpoints(endpoints []*endpoint.Endpoint) ([]*endpoint.Endpoint, error) {
 	adjusted := make([]*endpoint.Endpoint, 0, len(endpoints))
 
 	for _, endp := range endpoints {
-		if !supported(endp) {
-			slog.Warn("skipping record the router cannot serve",
+		if !supported(endp) || !p.filter.Match(endp.DNSName) {
+			slog.Warn("skipping record the router cannot serve or the domain filter excludes",
 				"name", endp.DNSName, "type", endp.RecordType, "targets", len(endp.Targets))
 
 			continue
@@ -364,6 +365,12 @@ func revert(ctx context.Context, session ubus.Caller) {
 }
 
 func (p *Provider) stageAndApply(ctx context.Context, session ubus.Caller, toDelete, toCreate []*endpoint.Endpoint) error {
+	for _, endp := range toCreate {
+		if !p.filter.Match(endp.DNSName) {
+			return errors.Errorf("record %s is outside the domain filter", endp.DNSName)
+		}
+	}
+
 	sections, err := sectionsToCreate(toCreate, p.ownerID)
 	if err != nil {
 		return err
