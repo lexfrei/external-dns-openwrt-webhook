@@ -1,0 +1,45 @@
+# Testing
+
+## Running the tests
+
+```bash
+# Unit tests, as CI runs them
+go test -race -count=1 ./...
+
+# End-to-end tests against OpenWrt booted in a container (needs docker)
+./hack/e2e.sh
+OPENWRT_VERSION=24.10.8 ./hack/e2e.sh
+
+# Lint with the version CI pins, including the e2e package
+GOTOOLCHAIN=go1.26.6 golangci-lint run --build-tags e2e ./...
+```
+
+## Contracts
+
+The webhook makes promises to parties that never see its code: external-dns, rpcd on the router, the sections on the router it does not own, the operators who configure it, and the dashboards built on its metrics. Each promise is a contract. A contract is stated once, in a comment next to the code that implements it, and pinned by a test that fails when the code stops keeping it.
+
+| Contract | Declared in | Pinned by |
+| --- | --- | --- |
+| Webhook wire protocol with external-dns: media type, paths, status codes, JSON bodies | the constant block in `internal/webhookserver/server.go` | `TestExternalDNSContract_*` in `internal/webhookserver/contract_test.go`, which call the webhook through the client external-dns runs |
+| rpcd: the uci calls the provider makes and the statuses it relies on | the constant block in `internal/provider/provider.go` | `TestRPCDContract_ACLGrantsExactlyTheCallsMade` in `internal/provider/acl_test.go`; the statuses against a real rpcd in `e2e/e2e_test.go` |
+| Ownership: which sections the provider reads and deletes | `ownerOption` in `internal/provider/provider.go` | `TestOwnershipContract` and `TestCreatedSectionsAreOwned` in `internal/provider/ownership_test.go`; the e2e test checks that unmarked sections survive |
+| Configuration: environment variable names and defaults | `environment()` in `internal/config/config.go` | `TestLoad_EnvironmentContract*` and `TestLoad_IgnoresVariablesOutsideTheContract` in `internal/config/config_test.go` |
+| Metric names and labels | the metric block in `internal/dnsmetrics/metrics.go` | `TestRegister_MetricContract` in `internal/dnsmetrics/metrics_test.go` |
+
+Where the documentation repeats a contract for operators, a drift test compares the copy with the source: `TestEnvironmentReferenceMatchesContract` checks the environment variable reference, `TestMonitoringGuideMatchesContract` the metrics table, and `TestDocumentedACLsMatchTheFile` every quoted copy of `hack/rpcd-acl.json`.
+
+### Changing a contract
+
+1. Change the test's expectation first and watch it fail.
+2. Change the code, then the documentation the drift tests point at.
+3. Say in the commit message who is affected: a renamed variable or metric breaks existing deployments and dashboards.
+
+A new contract test counts only after it has failed once: break the code it pins, watch the test go red, and restore the code.
+
+## Fakes
+
+Tests fake the router and the provider at the wire level, never with per-method mocks. `internal/ubus` tests run against an `httptest` emulation of the ubus endpoint. `internal/provider` tests run against an in-memory emulation of the rpcd `uci` object that stages changes per session the way rpcd does. A fake that accepts a call the real service rejects hides a broken contract, so the fakes reject anything outside it: the `uci` fake refuses any config but `dhcp` and an `apply` without `rollback: false`.
+
+## End-to-end tests
+
+`hack/e2e.sh` boots the official OpenWrt rootfs image in a container, installs `hack/rpcd-acl.json`, and runs `e2e/e2e_test.go` (build tag `e2e`) against it. The test resolves the records through the router's own dnsmasq. A behaviour the design relies on, such as dnsmasq not restarting on address changes, the ACL confining the login to `dhcp`, or sections without the marker surviving, gets an assertion there.

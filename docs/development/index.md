@@ -2,6 +2,7 @@
 
 - [Development Setup](setup.md): build, test and run locally.
 - [Architecture](architecture.md): how the pieces fit together.
+- [Testing](testing.md): running the tests, and the contracts they pin.
 - [Contributing](contributing.md): what a pull request needs.
 
 ```bash
