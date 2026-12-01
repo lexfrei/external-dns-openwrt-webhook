@@ -8,6 +8,9 @@ const (
 	labelOperation = "operation"
 )
 
+// The names and label names below are a contract with the dashboards and
+// alerts built on them, pinned by TestRegister_MetricContract.
+//
 //nolint:gochecknoglobals // Prometheus metrics must be global
 var (
 	// DNSOperationsTotal counts batches by status.
