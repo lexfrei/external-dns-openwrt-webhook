@@ -4,7 +4,6 @@ import (
 	"maps"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/cockroachdb/errors"
 	"github.com/spf13/viper"
@@ -52,33 +51,57 @@ type Config struct {
 	Debug        DebugConfig        `mapstructure:"debug"`
 }
 
-// Load loads configuration from environment variables and config files.
+const (
+	envHost      = "WEBHOOK_OPENWRT_HOST"
+	envUsername  = "WEBHOOK_OPENWRT_USERNAME"
+	envPassword  = "WEBHOOK_OPENWRT_PASSWORD" //nolint:gosec // a variable name, not a credential
+	envPprofPort = "WEBHOOK_DEBUG_PPROF_PORT"
+)
+
+// environment is the configuration contract: every variable the webhook
+// reads, the key it sets and the key's default. Nothing else in the
+// environment is read, because Kubernetes injects variables such as
+// SERVER_PORT for every Service in the namespace.
+func environment() []struct {
+	key, env string
+	def      any
+} {
+	return []struct {
+		key, env string
+		def      any
+	}{
+		{"openwrt.host", envHost, nil},
+		{"openwrt.username", envUsername, nil},
+		{"openwrt.password", envPassword, nil},
+		{"openwrt.skip_tls_verify", "WEBHOOK_OPENWRT_SKIP_TLS_VERIFY", false},
+		{"openwrt.owner_id", "WEBHOOK_OPENWRT_OWNER_ID", "external-dns"},
+		{"domain_filter.filters", "WEBHOOK_DOMAIN_FILTER", nil},
+		{"domain_filter.exclude_filters", "WEBHOOK_EXCLUDE_DOMAIN_FILTER", nil},
+		{"server.host", "WEBHOOK_SERVER_HOST", "localhost"},
+		{"server.port", "WEBHOOK_SERVER_PORT", "8888"},
+		{"health.host", "WEBHOOK_HEALTH_HOST", "0.0.0.0"},
+		{"health.port", "WEBHOOK_HEALTH_PORT", "8080"},
+		{"logging.level", "WEBHOOK_LOGGING_LEVEL", "info"},
+		{"logging.format", "WEBHOOK_LOGGING_FORMAT", "json"},
+		{"debug.pprof_enabled", "WEBHOOK_DEBUG_PPROF_ENABLED", false},
+		{"debug.pprof_port", envPprofPort, "6060"},
+	}
+}
+
+// Load reads the configuration from the environment and an optional config file.
 func Load() (*Config, error) {
 	viperConfig := viper.New()
 
-	viperConfig.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
-	viperConfig.AutomaticEnv()
+	for _, variable := range environment() {
+		if variable.def != nil {
+			viperConfig.SetDefault(variable.key, variable.def)
+		}
 
-	// Set defaults
-	setDefaults(viperConfig)
-
-	// Explicitly bind environment variables with hardcoded WEBHOOK_ prefix
-	// AutomaticEnv() doesn't automatically bind nested keys
-	_ = viperConfig.BindEnv("openwrt.host", "WEBHOOK_OPENWRT_HOST")
-	_ = viperConfig.BindEnv("openwrt.username", "WEBHOOK_OPENWRT_USERNAME")
-	_ = viperConfig.BindEnv("openwrt.password", "WEBHOOK_OPENWRT_PASSWORD")
-	_ = viperConfig.BindEnv("openwrt.skip_tls_verify", "WEBHOOK_OPENWRT_SKIP_TLS_VERIFY")
-	_ = viperConfig.BindEnv("openwrt.owner_id", "WEBHOOK_OPENWRT_OWNER_ID")
-	_ = viperConfig.BindEnv("domain_filter.filters", "WEBHOOK_DOMAIN_FILTER")
-	_ = viperConfig.BindEnv("domain_filter.exclude_filters", "WEBHOOK_EXCLUDE_DOMAIN_FILTER")
-	_ = viperConfig.BindEnv("server.host", "WEBHOOK_SERVER_HOST")
-	_ = viperConfig.BindEnv("server.port", "WEBHOOK_SERVER_PORT")
-	_ = viperConfig.BindEnv("health.host", "WEBHOOK_HEALTH_HOST")
-	_ = viperConfig.BindEnv("health.port", "WEBHOOK_HEALTH_PORT")
-	_ = viperConfig.BindEnv("logging.level", "WEBHOOK_LOGGING_LEVEL")
-	_ = viperConfig.BindEnv("logging.format", "WEBHOOK_LOGGING_FORMAT")
-	_ = viperConfig.BindEnv("debug.pprof_enabled", "WEBHOOK_DEBUG_PPROF_ENABLED")
-	_ = viperConfig.BindEnv("debug.pprof_port", "WEBHOOK_DEBUG_PPROF_PORT")
+		err := viperConfig.BindEnv(variable.key, variable.env)
+		if err != nil {
+			return nil, errors.Wrapf(err, "failed to bind %s", variable.env)
+		}
+	}
 
 	viperConfig.SetConfigName("config")
 	viperConfig.SetConfigType("yaml")
@@ -111,9 +134,9 @@ func Load() (*Config, error) {
 
 func validate(cfg *Config) error {
 	required := map[string]string{
-		"WEBHOOK_OPENWRT_HOST":     cfg.OpenWrt.Host,
-		"WEBHOOK_OPENWRT_USERNAME": cfg.OpenWrt.Username,
-		"WEBHOOK_OPENWRT_PASSWORD": cfg.OpenWrt.Password,
+		envHost:     cfg.OpenWrt.Host,
+		envUsername: cfg.OpenWrt.Username,
+		envPassword: cfg.OpenWrt.Password,
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(required)) {
@@ -125,35 +148,13 @@ func validate(cfg *Config) error {
 	if cfg.Debug.PprofEnabled {
 		port, err := strconv.Atoi(cfg.Debug.PprofPort)
 		if err != nil {
-			return errors.Errorf("WEBHOOK_DEBUG_PPROF_PORT must be a valid number, got: %s", cfg.Debug.PprofPort)
+			return errors.Errorf("%s must be a valid number, got: %s", envPprofPort, cfg.Debug.PprofPort)
 		}
 
 		if port < 1024 || port > 65535 {
-			return errors.Errorf("WEBHOOK_DEBUG_PPROF_PORT must be between 1024 and 65535, got: %d", port)
+			return errors.Errorf("%s must be between 1024 and 65535, got: %d", envPprofPort, port)
 		}
 	}
 
 	return nil
-}
-
-// setDefaults sets default configuration values.
-func setDefaults(viperConfig *viper.Viper) {
-	viperConfig.SetDefault("openwrt.skip_tls_verify", false)
-	viperConfig.SetDefault("openwrt.owner_id", "external-dns")
-
-	// Server defaults
-	viperConfig.SetDefault("server.host", "localhost")
-	viperConfig.SetDefault("server.port", "8888")
-
-	// Health defaults (metrics and probes exposed for external monitoring)
-	viperConfig.SetDefault("health.host", "0.0.0.0")
-	viperConfig.SetDefault("health.port", "8080")
-
-	// Logging defaults
-	viperConfig.SetDefault("logging.level", "info")
-	viperConfig.SetDefault("logging.format", "json")
-
-	// Debug defaults
-	viperConfig.SetDefault("debug.pprof_enabled", false)
-	viperConfig.SetDefault("debug.pprof_port", "6060")
 }

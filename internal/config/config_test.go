@@ -1,6 +1,9 @@
 package config_test
 
 import (
+	"os"
+	"regexp"
+	"slices"
 	"testing"
 
 	"github.com/lexfrei/external-dns-openwrt-webhook/internal/config"
@@ -8,33 +11,113 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const (
+	envHost     = "WEBHOOK_OPENWRT_HOST"
+	envUsername = "WEBHOOK_OPENWRT_USERNAME"
+	envPassword = "WEBHOOK_OPENWRT_PASSWORD" //nolint:gosec // a variable name, not a credential
+
+	routerURL    = "https://192.0.2.1"
+	defaultOwner = "external-dns"
+	password     = "secret"
+	enabled      = "true"
+	excluded     = "internal.example.com"
+)
+
+// setting is one row of the configuration contract: the variable operators
+// set, its default, and the field it lands in. want is the parsed value when
+// it differs from value.
+type setting struct {
+	env   string
+	def   any
+	value string
+	want  any
+	field func(cfg *config.Config) any
+}
+
+// contract lists every environment variable the webhook reads. A renamed
+// variable or a changed default breaks every deployment that relies on it.
+func contract() []setting {
+	return []setting{
+		{envHost, nil, routerURL, nil, func(c *config.Config) any { return c.OpenWrt.Host }},
+		{envUsername, nil, "dns-user", nil, func(c *config.Config) any { return c.OpenWrt.Username }},
+		{envPassword, nil, "other-secret", nil, func(c *config.Config) any { return c.OpenWrt.Password }},
+		{"WEBHOOK_OPENWRT_SKIP_TLS_VERIFY", false, enabled, true, func(c *config.Config) any { return c.OpenWrt.SkipTLSVerify }},
+		{"WEBHOOK_OPENWRT_OWNER_ID", defaultOwner, "cluster-a", nil, func(c *config.Config) any { return c.OpenWrt.OwnerID }},
+		{"WEBHOOK_DOMAIN_FILTER", []string(nil), "example.com,example.org", []string{"example.com", "example.org"}, func(c *config.Config) any { return c.DomainFilter.Filters }},
+		{"WEBHOOK_EXCLUDE_DOMAIN_FILTER", []string(nil), excluded, []string{excluded}, func(c *config.Config) any { return c.DomainFilter.ExcludeFilters }},
+		{"WEBHOOK_SERVER_HOST", "localhost", "::", nil, func(c *config.Config) any { return c.Server.Host }},
+		{"WEBHOOK_SERVER_PORT", "8888", "9888", nil, func(c *config.Config) any { return c.Server.Port }},
+		{"WEBHOOK_HEALTH_HOST", "0.0.0.0", "127.0.0.1", nil, func(c *config.Config) any { return c.Health.Host }},
+		{"WEBHOOK_HEALTH_PORT", "8080", "9080", nil, func(c *config.Config) any { return c.Health.Port }},
+		{"WEBHOOK_LOGGING_LEVEL", "info", "warn", nil, func(c *config.Config) any { return c.Logging.Level }},
+		{"WEBHOOK_LOGGING_FORMAT", "json", "text", nil, func(c *config.Config) any { return c.Logging.Format }},
+		{"WEBHOOK_DEBUG_PPROF_ENABLED", false, enabled, true, func(c *config.Config) any { return c.Debug.PprofEnabled }},
+		{"WEBHOOK_DEBUG_PPROF_PORT", "6060", "7070", nil, func(c *config.Config) any { return c.Debug.PprofPort }},
+	}
+}
+
 func setRequired(t *testing.T) {
 	t.Helper()
-	t.Setenv("WEBHOOK_OPENWRT_HOST", "https://192.0.2.1")
-	t.Setenv("WEBHOOK_OPENWRT_USERNAME", "external-dns")
-	t.Setenv("WEBHOOK_OPENWRT_PASSWORD", "secret")
+	t.Setenv(envHost, routerURL)
+	t.Setenv(envUsername, defaultOwner)
+	t.Setenv(envPassword, password)
 }
 
 //nolint:paralleltest // t.Setenv cannot be combined with t.Parallel
-func TestLoad_Defaults(t *testing.T) {
+func TestLoad_EnvironmentContractDefaults(t *testing.T) {
 	setRequired(t)
+
+	cfg, err := config.Load()
+	require.NoError(t, err)
+
+	for _, row := range contract() {
+		if row.def == nil {
+			continue
+		}
+
+		assert.Equal(t, row.def, row.field(cfg), row.env)
+	}
+}
+
+func TestLoad_EnvironmentContractVariables(t *testing.T) {
+	for _, row := range contract() {
+		t.Run(row.env, func(t *testing.T) {
+			setRequired(t)
+			t.Setenv(row.env, row.value)
+
+			cfg, err := config.Load()
+			require.NoError(t, err)
+
+			want := row.want
+			if want == nil {
+				want = row.value
+			}
+
+			assert.Equal(t, want, row.field(cfg))
+		})
+	}
+}
+
+// Kubernetes injects <SERVICE>_PORT and similar variables for every Service in
+// the namespace; a name outside the contract must not reach the config.
+func TestLoad_IgnoresVariablesOutsideTheContract(t *testing.T) {
+	setRequired(t)
+	t.Setenv("SERVER_PORT", "tcp://192.0.2.20:80")
+	t.Setenv("HEALTH_PORT", "tcp://192.0.2.21:80")
+	t.Setenv("OPENWRT_OWNER_ID", "intruder")
+	t.Setenv("LOGGING_LEVEL", "error")
 
 	cfg, err := config.Load()
 
 	require.NoError(t, err)
-	assert.Equal(t, "https://192.0.2.1", cfg.OpenWrt.Host)
-	assert.Equal(t, "external-dns", cfg.OpenWrt.Username)
-	assert.Equal(t, "secret", cfg.OpenWrt.Password)
-	assert.Equal(t, "external-dns", cfg.OpenWrt.OwnerID)
-	assert.False(t, cfg.OpenWrt.SkipTLSVerify)
-	assert.Equal(t, "localhost", cfg.Server.Host)
 	assert.Equal(t, "8888", cfg.Server.Port)
-	assert.Empty(t, cfg.DomainFilter.Filters)
-	assert.Empty(t, cfg.DomainFilter.ExcludeFilters)
+	assert.Equal(t, "8080", cfg.Health.Port)
+	assert.Equal(t, defaultOwner, cfg.OpenWrt.OwnerID)
+	assert.Equal(t, "info", cfg.Logging.Level)
 }
 
 func TestLoad_RequiredVariables(t *testing.T) {
-	for _, missing := range []string{"WEBHOOK_OPENWRT_HOST", "WEBHOOK_OPENWRT_USERNAME", "WEBHOOK_OPENWRT_PASSWORD"} {
+	for _, missing := range []string{envHost, envUsername, envPassword} {
 		t.Run(missing, func(t *testing.T) {
 			setRequired(t)
 			t.Setenv(missing, "")
@@ -46,18 +129,28 @@ func TestLoad_RequiredVariables(t *testing.T) {
 	}
 }
 
-func TestLoad_OverridesFromEnvironment(t *testing.T) {
-	setRequired(t)
-	t.Setenv("WEBHOOK_OPENWRT_SKIP_TLS_VERIFY", "true")
-	t.Setenv("WEBHOOK_OPENWRT_OWNER_ID", "cluster-a")
-	t.Setenv("WEBHOOK_DOMAIN_FILTER", "example.com,example.org")
-	t.Setenv("WEBHOOK_EXCLUDE_DOMAIN_FILTER", "internal.example.com")
+// Operators configure the webhook from the environment variable reference;
+// a variable missing there is unusable, one missing here is a dead promise.
+func TestEnvironmentReferenceMatchesContract(t *testing.T) {
+	t.Parallel()
 
-	cfg, err := config.Load()
-
+	raw, err := os.ReadFile("../../docs/configuration/environment.md")
 	require.NoError(t, err)
-	assert.True(t, cfg.OpenWrt.SkipTLSVerify)
-	assert.Equal(t, "cluster-a", cfg.OpenWrt.OwnerID)
-	assert.Equal(t, []string{"example.com", "example.org"}, cfg.DomainFilter.Filters)
-	assert.Equal(t, []string{"internal.example.com"}, cfg.DomainFilter.ExcludeFilters)
+
+	matches := regexp.MustCompile("(?m)^\\| `(WEBHOOK_[A-Z_]+)` \\|").FindAllStringSubmatch(string(raw), -1)
+	documented := make([]string, 0, len(matches))
+
+	for _, match := range matches {
+		documented = append(documented, match[1])
+	}
+
+	declared := make([]string, 0, len(contract()))
+
+	for _, row := range contract() {
+		declared = append(declared, row.env)
+	}
+
+	slices.Sort(documented)
+	slices.Sort(declared)
+	assert.Equal(t, declared, documented)
 }
