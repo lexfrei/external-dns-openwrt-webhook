@@ -83,6 +83,21 @@ jobs:
       - name: Verify go.mod and go.sum are tidy
         run: go mod tidy -diff
 
+      # The embedded spec in generated.go depends on the generator release
+      # and the Go version that built it, so regenerate with the pinned
+      # tool and compare.
+      - name: Verify generated code is current
+        run: |
+          set -euo pipefail
+          ./hack/generate.sh
+          changes="$(git status --porcelain)"
+          if [[ -n "${changes}" ]]; then
+            echo "::error::generated code is stale; run ./hack/generate.sh and commit the result"
+            echo "${changes}"
+            git diff
+            exit 1
+          fi
+
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
