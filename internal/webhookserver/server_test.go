@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/cockroachdb/errors"
-	"github.com/lexfrei/external-dns-openwrt-webhook/api/webhook"
 	"github.com/lexfrei/external-dns-openwrt-webhook/internal/webhookserver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,6 +18,12 @@ import (
 
 // Media type external-dns sends and expects, see provider/webhook/api in external-dns.
 const mediaType = "application/external.dns.webhook+json;version=1"
+
+const (
+	ipv4One = "192.0.2.10"
+	ipv4Two = "192.0.2.11"
+	appName = "app.example.com"
+)
 
 type fakeProvider struct {
 	records []*endpoint.Endpoint
@@ -46,8 +51,7 @@ func do(t *testing.T, prov *fakeProvider, method, path string, body any) *httpte
 	t.Helper()
 
 	filter := endpoint.NewDomainFilterWithExclusions([]string{"example.com"}, []string{"internal.example.com"})
-	mux := http.NewServeMux()
-	webhook.HandlerWithOptions(webhookserver.New(prov, *filter), webhook.StdHTTPServerOptions{BaseRouter: mux})
+	handler := webhookserver.Handler(prov, *filter)
 
 	var payload bytes.Buffer
 	if body != nil {
@@ -59,15 +63,15 @@ func do(t *testing.T, prov *fakeProvider, method, path string, body any) *httpte
 	request.Header.Set("Content-Type", mediaType)
 
 	recorder := httptest.NewRecorder()
-	mux.ServeHTTP(recorder, request)
+	handler.ServeHTTP(recorder, request)
 
 	return recorder
 }
 
 func sampleEndpoints() []*endpoint.Endpoint {
 	return []*endpoint.Endpoint{
-		{DNSName: "app.example.com", RecordType: endpoint.RecordTypeA, Targets: endpoint.Targets{"192.0.2.10", "192.0.2.11"}},
-		{DNSName: "alias.example.com", RecordType: endpoint.RecordTypeCNAME, Targets: endpoint.Targets{"app.example.com"}},
+		{DNSName: appName, RecordType: endpoint.RecordTypeA, Targets: endpoint.Targets{ipv4One, ipv4Two}},
+		{DNSName: "alias.example.com", RecordType: endpoint.RecordTypeCNAME, Targets: endpoint.Targets{appName}},
 	}
 }
 
@@ -82,7 +86,7 @@ func TestNegotiate_FilterIsReadableByExternalDNS(t *testing.T) {
 	var negotiated endpoint.DomainFilter
 
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &negotiated))
-	assert.True(t, negotiated.Match("app.example.com"))
+	assert.True(t, negotiated.Match(appName))
 	assert.False(t, negotiated.Match("app.internal.example.com"))
 	assert.False(t, negotiated.Match("app.example.org"))
 }
@@ -98,9 +102,9 @@ func TestGetRecords(t *testing.T) {
 
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &records))
 	require.Len(t, records, 2)
-	assert.Equal(t, "app.example.com", records[0].DNSName)
+	assert.Equal(t, appName, records[0].DNSName)
 	assert.Equal(t, endpoint.RecordTypeA, records[0].RecordType)
-	assert.Equal(t, endpoint.Targets{"192.0.2.10", "192.0.2.11"}, records[0].Targets)
+	assert.Equal(t, endpoint.Targets{ipv4One, ipv4Two}, records[0].Targets)
 	assert.Equal(t, endpoint.RecordTypeCNAME, records[1].RecordType)
 }
 
@@ -128,8 +132,8 @@ func TestSetRecords_PassesChangesToProvider(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, response.Code, response.Body.String())
 	require.NotNil(t, prov.applied)
 	require.Len(t, prov.applied.Create, 1)
-	assert.Equal(t, "app.example.com", prov.applied.Create[0].DNSName)
-	assert.Equal(t, endpoint.Targets{"192.0.2.10", "192.0.2.11"}, prov.applied.Create[0].Targets)
+	assert.Equal(t, appName, prov.applied.Create[0].DNSName)
+	assert.Equal(t, endpoint.Targets{ipv4One, ipv4Two}, prov.applied.Create[0].Targets)
 	require.Len(t, prov.applied.UpdateOld, 1)
 	require.Len(t, prov.applied.UpdateNew, 1)
 	assert.Equal(t, endpoint.RecordTypeCNAME, prov.applied.UpdateNew[0].RecordType)
@@ -168,5 +172,5 @@ func TestAdjustRecords_ReturnsProviderResult(t *testing.T) {
 
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &adjusted))
 	require.Len(t, adjusted, 1)
-	assert.Equal(t, "app.example.com", adjusted[0].DNSName)
+	assert.Equal(t, appName, adjusted[0].DNSName)
 }

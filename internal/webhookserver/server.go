@@ -335,3 +335,19 @@ func (s *Server) decodeChanges(r *http.Request) (*webhook.Changes, error) {
 
 	return &changes, nil
 }
+
+// Handler routes the webhook API to a Server and answers requests the
+// generated router rejects with 400.
+func Handler(prov provider.DNSProvider, filter endpoint.DomainFilter) http.Handler {
+	mux := http.NewServeMux()
+
+	webhook.HandlerWithOptions(New(prov, filter), webhook.StdHTTPServerOptions{
+		BaseRouter: mux,
+		ErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
+			slog.WarnContext(r.Context(), "webhook request rejected", errorKey, err, "method", r.Method, "path", r.URL.Path)
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		},
+	})
+
+	return mux
+}
