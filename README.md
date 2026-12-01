@@ -22,7 +22,7 @@ Full documentation: <https://openwrt-edns.lexfrei.dev>
 
 - OpenWrt with `dnsmasq`, `rpcd`, `uhttpd` and `uhttpd-mod-ubus`. CI runs the end-to-end tests against OpenWrt 24.10 and 25.12.
 - An rpcd login with access to the `dhcp` config, see [Router setup](#router-setup).
-- external-dns running with `registry: noop`. The webhook is built against external-dns v0.21.0.
+- external-dns running with `registry: noop` and an explicit `policy`. The webhook is built against external-dns v0.24.0, which chart 1.24.0 ships, and its tests drive the v0.24.0 webhook client.
 
 ## Limitations
 
@@ -119,6 +119,7 @@ domainFilters:
 
 ```bash
 helm upgrade --install external-dns-openwrt external-dns/external-dns \
+  --version 1.24.0 \
   --namespace external-dns-openwrt \
   --values values.yaml
 ```

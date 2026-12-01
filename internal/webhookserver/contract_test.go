@@ -1,6 +1,7 @@
 package webhookserver_test
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -96,4 +97,47 @@ func TestExternalDNSContract_ProviderFailuresAreRetried(t *testing.T) {
 
 	_, err = client.AdjustEndpoints(sampleEndpoints())
 	require.ErrorIs(t, err, extdnsprovider.SoftError, "adjust endpoints")
+}
+
+// The external-dns v0.24.0 client retries only 500 to 510 on the next sync;
+// any other non-success status, 429 included, is a permanent error. The
+// handlers therefore answer every failure that may pass with 500. The server
+// below answers negotiation through the real handler and everything else
+// with a fixed status, so the test sees the client's own classification.
+func TestExternalDNSContract_OnlyServerErrorsAreRetried(t *testing.T) {
+	t.Parallel()
+
+	for status, retried := range map[int]bool{
+		http.StatusInternalServerError: true,
+		http.StatusServiceUnavailable:  true,
+		http.StatusTooManyRequests:     false,
+		http.StatusBadRequest:          false,
+	} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+
+			handler := webhookserver.Handler(&fakeProvider{}, *testFilter())
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/" {
+					handler.ServeHTTP(w, r)
+
+					return
+				}
+
+				w.WriteHeader(status)
+			}))
+			t.Cleanup(server.Close)
+
+			client, err := webhook.New(t.Context(), &externaldns.Config{
+				WebhookProviderURL:          server.URL,
+				WebhookProviderReadTimeout:  5 * time.Second,
+				WebhookProviderWriteTimeout: 5 * time.Second,
+			}, nil)
+			require.NoError(t, err)
+
+			err = client.ApplyChanges(t.Context(), &plan.Changes{Create: sampleEndpoints()})
+			require.Error(t, err)
+			assert.Equal(t, retried, errors.Is(err, extdnsprovider.SoftError))
+		})
+	}
 }

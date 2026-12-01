@@ -66,6 +66,7 @@ A stock router serves HTTPS with a self-signed certificate. Either add `WEBHOOK_
 helm repo add external-dns https://kubernetes-sigs.github.io/external-dns/
 helm repo update
 helm upgrade --install external-dns-openwrt external-dns/external-dns \
+  --version 1.24.0 \
   --namespace external-dns-openwrt \
   --values values.yaml
 ```

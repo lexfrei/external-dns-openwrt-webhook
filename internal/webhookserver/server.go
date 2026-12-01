@@ -13,18 +13,22 @@ import (
 	"sigs.k8s.io/external-dns/plan"
 )
 
-// The wire contract with external-dns (sigs.k8s.io/external-dns/provider/webhook):
+// The wire contract with external-dns v0.24.0 (sigs.k8s.io/external-dns/provider/webhook):
 // bodies are its own endpoint and plan types as JSON, decoded leniently so a
 // field a newer release adds is ignored; successful responses carry
-// mediaType; a provider failure is a 500, which external-dns retries, and a
-// malformed request a 400, which it does not. The negotiate body is an
+// mediaType. The client retries 500 to 510 on its next sync and treats every
+// other failure, 429 included, as permanent, so a provider failure is a 500
+// and only a malformed request a 400. The negotiate body is an
 // endpoint.DomainFilter, whose JSON differs from the Filters schema in
-// api/webhook/openapi.yaml. The TestExternalDNSContract tests pin all of it
-// with the external-dns client itself.
+// api/webhook/openapi.yaml. The client gives up after its read plus write
+// timeout, 15 seconds by default, and caps bodies at 32 MiB; requests here
+// are capped lower, at maxRequestBodySize. The TestExternalDNSContract tests
+// pin all of it with the external-dns client itself.
 const (
 	mediaType = "application/external.dns.webhook+json;version=1"
 
-	// 5MB allows handling ~25,000 DNS records in a single request.
+	// About 10,000 records at the half kilobyte per record external-dns
+	// estimates; a batch that large would time out on the router anyway.
 	maxRequestBodySize = 5 << 20
 
 	errorKey = "error"

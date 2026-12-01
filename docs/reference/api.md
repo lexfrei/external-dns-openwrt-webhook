@@ -62,7 +62,7 @@ Targets with the same name and type are returned as one record. Records never ha
 
 A record the router cannot take (unsupported, outside the domain filter, or a CNAME that would stop dnsmasq) is left out with a warning, and the rest of the batch is committed in one step. If the new version of an updated record is left out, its old version stays. Among CNAMEs of one batch that conflict with each other, the first wins. If the router or its session fails, the batch is answered with 500 and nothing of it is committed. The body is limited to 5 MB; a larger one gets 413.
 
-external-dns retries on 5xx and does not retry on 4xx.
+external-dns retries 500 to 510 on its next sync. Any other error status, 429 included, is permanent: external-dns does not retry it.
 
 ### `POST /adjustendpoints`
 

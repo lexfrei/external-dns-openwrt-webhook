@@ -14,12 +14,15 @@ Consequences:
 
 ## Policy
 
-Both policies are safe, because records created by hand on the router are invisible to external-dns.
+external-dns requires `policy` to be set; it has no default since v0.22.0. Every policy is safe, because records created by hand on the router are invisible to external-dns.
 
 | Policy | Behavior |
 | --- | --- |
 | `sync` | Creates, updates and deletes records. Recommended. |
 | `upsert-only` | Creates and updates, never deletes. Stale records stay on the router. |
+| `create-only` | Creates records, never updates or deletes them. |
+
+With `upsert-only` and `create-only` the webhook's own records stay on the router after external-dns stops asking for them, and a new CNAME that would close a loop with one of them is left out with a warning; see [Troubleshooting](troubleshooting.md).
 
 ## Sources and record types
 

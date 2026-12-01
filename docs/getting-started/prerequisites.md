@@ -22,7 +22,7 @@ The webhook pod must reach the router's web port (443 or 80). Nothing else is ne
 ## Kubernetes
 
 - A cluster with [Helm](https://helm.sh).
-- external-dns deployed from the [official chart](https://github.com/kubernetes-sigs/external-dns/tree/master/charts/external-dns). The webhook is built against external-dns v0.21.0.
+- external-dns deployed from the [official chart](https://github.com/kubernetes-sigs/external-dns/tree/master/charts/external-dns). The webhook is built against external-dns v0.24.0, which chart 1.24.0 ships, and its tests drive the v0.24.0 webhook client. Since v0.22.0 external-dns requires `policy` to be set and reads annotations with the `external-dns.kubernetes.io/` prefix.
 
 ## What you cannot do
 

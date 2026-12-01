@@ -76,6 +76,7 @@ domainFilters:
 ```bash
 helm repo add external-dns https://kubernetes-sigs.github.io/external-dns/
 helm upgrade --install external-dns-openwrt external-dns/external-dns \
+  --version 1.24.0 \
   --namespace external-dns-openwrt \
   --values values.yaml
 ```
@@ -88,7 +89,7 @@ kind: Service
 metadata:
   name: demo
   annotations:
-    external-dns.alpha.kubernetes.io/hostname: demo.example.com
+    external-dns.kubernetes.io/hostname: demo.example.com
 spec:
   type: LoadBalancer
   selector:

@@ -57,7 +57,7 @@ go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.5.1 --config 
 - **dnsmasq keeps starting.** A batch never adds a `cname` section that forms a loop or repeats an alias among the `cname` sections committed when it reads `dhcp`, read the way dnsmasq reads them; dnsmasq refuses to start with either. This holds per instance: concurrent writers (another instance of this webhook, LuCI, the uci CLI) can together commit a loop or duplicate alias that neither would alone, so instances sharing a router must not publish CNAMEs whose alias or target is a name another instance manages.
 - **No TXT registry.** external-dns must run with `registry: noop`; ownership lives on the router.
 - **Minimal ACL.** `hack/rpcd-acl.json` is the minimum the provider needs. `hack/e2e.sh` installs that file and the docs quote it; a change to the calls the provider makes updates all of them in the same pull request.
-- **Error contract.** external-dns retries only on 5xx and 429. Return a 4xx only for a request that can never succeed.
+- **Error contract.** The external-dns v0.24.0 webhook client retries only 500 to 510, on its next sync; any other status, 429 included, is a permanent error. Return a 4xx only for a request that can never succeed.
 - **Generated code.** Do not edit `api/*/generated.go` by hand.
 
 ## Tests
