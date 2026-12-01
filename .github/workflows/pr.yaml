@@ -51,6 +51,9 @@ jobs:
           format: sarif
           output: trivy-fs-results.sarif
           severity: CRITICAL,HIGH,MEDIUM
+          # The action's default trivy release lags; pinned so it is tracked.
+          # renovate: datasource=github-releases depName=aquasecurity/trivy
+          version: v0.77.0
 
       - name: Upload Trivy SARIF as artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
