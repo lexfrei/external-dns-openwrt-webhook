@@ -1,0 +1,215 @@
+// Package ubus is a minimal client for the OpenWrt ubus JSON-RPC endpoint
+// served by uhttpd-mod-ubus and authorised by rpcd.
+package ubus
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/cockroachdb/errors"
+)
+
+// StatusError is a ubus call status as defined in libubus (enum ubus_msg_status).
+type StatusError int
+
+// Statuses the callers of this package distinguish.
+const (
+	ErrNotFound         StatusError = 4
+	ErrNoData           StatusError = 5
+	ErrPermissionDenied StatusError = 6
+)
+
+func (s StatusError) Error() string {
+	return "ubus status " + strconv.Itoa(int(s))
+}
+
+const (
+	// rpcd treats this session ID as "not logged in"; only session.login accepts it.
+	nullSession = "00000000000000000000000000000000"
+
+	// JSON-RPC error uhttpd returns when the session is unknown or lacks the ACL.
+	rpcAccessDenied = -32002
+
+	requestTimeout  = 30 * time.Second
+	maxResponseSize = 16 << 20
+)
+
+// Client calls ubus objects over HTTP, logging in on demand.
+type Client struct {
+	endpoint string
+	username string
+	password string
+	http     *http.Client
+
+	mu      sync.Mutex
+	session string
+}
+
+// New returns a client for the router at baseURL, for example "https://192.0.2.1".
+func New(baseURL, username, password string, skipTLSVerify bool) *Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone() //nolint:forcetypeassert // DefaultTransport is always *http.Transport
+	if skipTLSVerify {
+		//nolint:gosec // opt-in for routers with a self-signed certificate
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
+
+	return &Client{
+		endpoint: strings.TrimRight(baseURL, "/") + "/ubus",
+		username: username,
+		password: password,
+		http:     &http.Client{Transport: transport, Timeout: requestTimeout},
+	}
+}
+
+// Call invokes method on a ubus object and decodes the reply into out, which
+// may be nil. A non-zero ubus status is returned as a StatusError.
+func (c *Client) Call(ctx context.Context, object, method string, args, out any) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.session == "" {
+		err := c.login(ctx)
+		if err != nil {
+			return err
+		}
+	}
+
+	err := c.call(ctx, c.session, object, method, args, out)
+	if !errors.Is(err, ErrPermissionDenied) {
+		return err
+	}
+
+	// An expired session and a missing ACL look the same; a fresh login tells them apart.
+	c.session = ""
+
+	err = c.login(ctx)
+	if err != nil {
+		return err
+	}
+
+	return c.call(ctx, c.session, object, method, args, out)
+}
+
+func (c *Client) login(ctx context.Context) error {
+	var reply struct {
+		Session string `json:"ubus_rpc_session"` //nolint:tagliatelle // rpcd wire format
+	}
+
+	credentials := map[string]string{"username": c.username, "password": c.password}
+
+	err := c.call(ctx, nullSession, "session", "login", credentials, &reply)
+	if err != nil {
+		return errors.Wrap(err, "ubus login failed")
+	}
+
+	if reply.Session == "" {
+		return errors.New("ubus login returned no session")
+	}
+
+	c.session = reply.Session
+
+	return nil
+}
+
+type rpcRequest struct {
+	JSONRPC string `json:"jsonrpc"`
+	ID      int    `json:"id"`
+	Method  string `json:"method"`
+	Params  []any  `json:"params"`
+}
+
+type rpcResponse struct {
+	Result []json.RawMessage `json:"result"`
+	Error  *struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func (c *Client) call(ctx context.Context, session, object, method string, args, out any) error {
+	if args == nil {
+		args = struct{}{}
+	}
+
+	body, err := json.Marshal(rpcRequest{JSONRPC: "2.0", ID: 1, Method: "call", Params: []any{session, object, method, args}})
+	if err != nil {
+		return errors.Wrap(err, "failed to encode ubus request")
+	}
+
+	response, err := c.post(ctx, body)
+	if err != nil {
+		return errors.Wrapf(err, "ubus call %s.%s", object, method)
+	}
+
+	err = decode(response, out)
+
+	return errors.Wrapf(err, "ubus call %s.%s", object, method)
+}
+
+func (c *Client) post(ctx context.Context, body []byte) (*rpcResponse, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to build request")
+	}
+
+	request.Header.Set("Content-Type", "application/json")
+
+	httpResponse, err := c.http.Do(request)
+	if err != nil {
+		return nil, errors.Wrap(err, "request failed")
+	}
+
+	defer func() { _ = httpResponse.Body.Close() }()
+
+	if httpResponse.StatusCode != http.StatusOK {
+		return nil, errors.Newf("unexpected HTTP status %s", httpResponse.Status)
+	}
+
+	var response rpcResponse
+
+	err = json.NewDecoder(io.LimitReader(httpResponse.Body, maxResponseSize)).Decode(&response)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to decode response")
+	}
+
+	return &response, nil
+}
+
+func decode(response *rpcResponse, out any) error {
+	if response.Error != nil {
+		if response.Error.Code == rpcAccessDenied {
+			return errors.WithStack(ErrPermissionDenied)
+		}
+
+		return errors.Newf("JSON-RPC error %d: %s", response.Error.Code, response.Error.Message)
+	}
+
+	if len(response.Result) == 0 {
+		return errors.New("empty result")
+	}
+
+	var status StatusError
+
+	err := json.Unmarshal(response.Result[0], &status)
+	if err != nil {
+		return errors.Wrap(err, "failed to decode status")
+	}
+
+	if status != 0 {
+		return errors.WithStack(status)
+	}
+
+	if out == nil || len(response.Result) < 2 {
+		return nil
+	}
+
+	return errors.Wrap(json.Unmarshal(response.Result[1], out), "failed to decode data")
+}

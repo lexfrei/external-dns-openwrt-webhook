@@ -14,6 +14,10 @@ linters:
     - errchkjson # Examples and test code don't need strict JSON marshaling checks
     - ireturn # Provider interface requires returning interfaces
   settings:
+    wrapcheck:
+      # cockroachdb/errors constructors create errors, they do not pass foreign ones through
+      extra-ignore-sigs:
+        - .Newf(
     dupl:
       threshold: 100
     goconst:
