@@ -102,7 +102,7 @@ func newServers(
 		},
 		"health": {
 			Addr:              net.JoinHostPort(cfg.Health.Host, cfg.Health.Port),
-			Handler:           middleware.Logging(healthMux),
+			Handler:           middleware.Logging(healthMux, "/healthz", "/readyz", "/metrics"),
 			ReadTimeout:       healthReadTimeout,
 			ReadHeaderTimeout: readHeaderTimeout,
 			WriteTimeout:      healthWriteTimeout,
