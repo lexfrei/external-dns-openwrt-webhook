@@ -363,8 +363,9 @@ func (p *Provider) stageAndApply(ctx context.Context, toDelete, toCreate []*endp
 			continue
 		}
 
+		// ErrNotFound: someone else removed the section after it was read.
 		err = p.client.Call(ctx, uciObject, "delete", map[string]any{argConfig: uciConfig, "section": rec.section}, nil)
-		if err != nil {
+		if err != nil && !errors.Is(err, ubus.ErrNotFound) {
 			return errors.Wrapf(err, "failed to delete %s record %s", rec.recordType, rec.name)
 		}
 	}

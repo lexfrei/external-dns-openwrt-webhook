@@ -22,15 +22,16 @@ const (
 	owner      = "external-dns"
 	otherOwner = "someone-else"
 
-	typeDomain = "domain"
-	typeCNAME  = "cname"
-	typeHost   = "host"
-	keyType    = ".type"
-	keyIP      = "ip"
-	keyName    = "name"
-	keyOwner   = "external_dns"
-	callApply  = "uci.apply"
-	configDHCP = "dhcp"
+	typeDomain  = "domain"
+	typeCNAME   = "cname"
+	typeHost    = "host"
+	keyType     = ".type"
+	keyIP       = "ip"
+	keyName     = "name"
+	keyOwner    = "external_dns"
+	callApply   = "uci.apply"
+	configDHCP  = "dhcp"
+	firstDelete = "uci.delete#1"
 
 	appName   = "app.example.com"
 	aliasName = "alias.example.com"
@@ -50,7 +51,8 @@ type fakeUCI struct {
 	staged    map[string]section
 	nextID    int
 	calls     []string
-	failOn    string // "uci.add#2" fails the second uci.add
+	failOn    string            // "uci.add#2" fails the second uci.add
+	before    map[string]func() // runs before the call it is keyed by, as failOn
 	seen      map[string]int
 }
 
@@ -84,6 +86,10 @@ func (f *fakeUCI) Call(_ context.Context, object, method string, args, out any) 
 	name := object + "." + method
 	f.calls = append(f.calls, name)
 	f.seen[name]++
+
+	if hook := f.before[name+"#"+strconv.Itoa(f.seen[name])]; hook != nil {
+		hook()
+	}
 
 	if f.failOn == name+"#"+strconv.Itoa(f.seen[name]) {
 		return errInjected
@@ -285,7 +291,7 @@ func TestApplyChanges_UpdateReplacesTargets(t *testing.T) {
 func TestApplyChanges_FailureRevertsStagedChanges(t *testing.T) {
 	t.Parallel()
 
-	for _, failOn := range []string{"uci.add#2", "uci.delete#1", "uci.apply#1"} {
+	for _, failOn := range []string{"uci.add#2", firstDelete, "uci.apply#1"} {
 		t.Run(failOn, func(t *testing.T) {
 			t.Parallel()
 
@@ -404,4 +410,27 @@ func TestApplyChanges_RejectsTargetsOfTheWrongFamily(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Empty(t, fake.committed)
+}
+
+// Someone else can remove an owned section, through LuCI for example, between
+// the provider reading the config and deleting it.
+func TestApplyChanges_SectionAlreadyGoneIsDeleted(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeUCI(domain(appName, ipv4One, owner), domain(appName, ipv4Two, owner))
+	fake.before = map[string]func(){firstDelete: func() {
+		for id, sec := range fake.staged {
+			if sec[keyIP] == ipv4One {
+				delete(fake.staged, id)
+				delete(fake.committed, id)
+			}
+		}
+	}}
+
+	err := newProvider(fake).ApplyChanges(t.Context(), &plan.Changes{
+		Delete: []*endpoint.Endpoint{ep(appName, endpoint.RecordTypeA, ipv4One, ipv4Two)},
+	})
+
+	require.NoError(t, err)
+	assert.Empty(t, fake.owned(owner))
 }
