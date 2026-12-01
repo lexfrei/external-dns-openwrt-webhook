@@ -27,6 +27,8 @@ const (
 	ipv4Two   = "192.0.2.11"
 	ipv4Three = "192.0.2.12"
 	ipv6One   = "2001:db8::10"
+
+	argConfig = "config"
 )
 
 func router(t *testing.T, script string) string {
@@ -130,11 +132,11 @@ func TestProviderAgainstRouter(t *testing.T) {
 	assert.Empty(t, router(t, "uci changes"))
 
 	// The ACL must allow dropping a staged batch, or a failed apply would leak it into the next one.
-	err = client.Call(ctx, "uci", "revert", map[string]any{"config": "dhcp"}, nil)
+	err = client.Call(ctx, "uci", "revert", map[string]any{argConfig: "dhcp"}, nil)
 	if err != nil {
 		require.ErrorIs(t, err, ubus.ErrNoData)
 	}
 
-	err = client.Call(ctx, "uci", "get", map[string]any{"config": "network"}, nil)
+	err = client.Call(ctx, "uci", "get", map[string]any{argConfig: "network"}, nil)
 	require.ErrorIs(t, err, ubus.ErrPermissionDenied, "the login must be confined to the dhcp config")
 }

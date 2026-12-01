@@ -4,20 +4,21 @@ linters:
   default: all
   disable:
     - depguard
+    # Requiring every struct field is wrong for this codebase: library option
+    # structs (http.Server, prometheus opts, external-dns Endpoint and
+    # plan.Changes) are built sparse by design. exhaustruct_v5 is the v2.13
+    # successor enabled via default: all.
     - exhaustruct
     - exhaustruct_v5
     - gochecknoinits
-    - nonamedreturns
     - wsl
     - lll
-    - godoclint # False positive with doc.go pattern
-    - errchkjson # Examples and test code don't need strict JSON marshaling checks
-    - ireturn # Provider interface requires returning interfaces
+    - errchkjson
+    - ireturn
+    # Deprecated since v2.12; gomodguard_v2 (enabled via default: all)
+    # replaces it. Keeping both active only produces a warning per run.
+    - gomodguard
   settings:
-    wrapcheck:
-      # cockroachdb/errors constructors create errors, they do not pass foreign ones through
-      extra-ignore-sigs:
-        - .Newf(
     dupl:
       threshold: 100
     goconst:
@@ -26,6 +27,7 @@ linters:
     gocritic:
       disabled-checks:
         - dupImport
+        - unnamedResult
       enabled-tags:
         - diagnostic
         - experimental
@@ -91,7 +93,6 @@ linters:
       - third_party$
       - builtin$
       - examples/
-      - cmd/
       - generated\.go$
     rules:
       - linters:
@@ -101,7 +102,6 @@ linters:
           - gocyclo
           - cyclop
           - errcheck
-          - goconst
           - testableexamples
         path: _test\.go
       - linters:
@@ -126,5 +126,4 @@ formatters:
       - third_party$
       - builtin$
       - examples/
-      - cmd/
       - generated\.go$

@@ -25,6 +25,7 @@ const (
 	typeCNAME  = "cname"
 	keyType    = ".type"
 	keyIP      = "ip"
+	keyName    = "name"
 	keyOwner   = "external_dns"
 	callApply  = "uci.apply"
 
@@ -63,7 +64,7 @@ func newFakeUCI(sections ...section) *fakeUCI {
 }
 
 func domain(name, ip, marker string) section {
-	sec := section{keyType: typeDomain, "name": name, keyIP: ip}
+	sec := section{keyType: typeDomain, keyName: name, keyIP: ip}
 	if marker != "" {
 		sec[keyOwner] = marker
 	}
@@ -126,11 +127,11 @@ func (f *fakeUCI) Call(_ context.Context, object, method string, args, out any) 
 
 		f.committed = maps.Clone(f.staged)
 	default:
-		return errors.Newf("unexpected call %s", name)
+		return errors.Errorf("unexpected call %s", name)
 	}
 
 	if req.Config != "dhcp" && name != callApply {
-		return errors.Newf("%s called with config %q", name, req.Config)
+		return errors.Errorf("%s called with config %q", name, req.Config)
 	}
 
 	if out != nil && reply != nil {
@@ -154,7 +155,7 @@ func (f *fakeUCI) owned(marker any) []string {
 		}
 
 		if sec[keyType] == typeDomain {
-			result = append(result, fmt.Sprintf("domain %v %v", sec["name"], sec[keyIP]))
+			result = append(result, fmt.Sprintf("domain %v %v", sec[keyName], sec[keyIP]))
 		} else {
 			result = append(result, fmt.Sprintf("cname %v %v", sec["cname"], sec["target"]))
 		}
@@ -181,7 +182,7 @@ func TestRecords_ReturnsOnlyOwnedRecordsGroupedByNameAndType(t *testing.T) {
 		cname("alias.example.com", appName, owner),
 		domain("manual.example.com", ipv4One, ""),
 		domain("foreign.example.com", ipv4One, otherOwner),
-		section{keyType: "host", "name": "printer", keyIP: ipv4One, keyOwner: owner},
+		section{keyType: "host", keyName: "printer", keyIP: ipv4One, keyOwner: owner},
 		section{keyType: "dnsmasq", "domain": "lan"},
 	)
 

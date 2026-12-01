@@ -170,7 +170,7 @@ func (c *Client) post(ctx context.Context, body []byte) (*rpcResponse, error) {
 	defer func() { _ = httpResponse.Body.Close() }()
 
 	if httpResponse.StatusCode != http.StatusOK {
-		return nil, errors.Newf("unexpected HTTP status %s", httpResponse.Status)
+		return nil, errors.Errorf("unexpected HTTP status %s", httpResponse.Status)
 	}
 
 	var response rpcResponse
@@ -189,7 +189,7 @@ func decode(response *rpcResponse, out any) error {
 			return errors.WithStack(ErrPermissionDenied)
 		}
 
-		return errors.Newf("JSON-RPC error %d: %s", response.Error.Code, response.Error.Message)
+		return errors.Errorf("JSON-RPC error %d: %s", response.Error.Code, response.Error.Message)
 	}
 
 	if len(response.Result) == 0 {

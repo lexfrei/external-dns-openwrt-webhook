@@ -118,18 +118,18 @@ func validate(cfg *Config) error {
 
 	for _, name := range slices.Sorted(maps.Keys(required)) {
 		if required[name] == "" {
-			return errors.Newf("%s is required", name)
+			return errors.Errorf("%s is required", name)
 		}
 	}
 
 	if cfg.Debug.PprofEnabled {
 		port, err := strconv.Atoi(cfg.Debug.PprofPort)
 		if err != nil {
-			return errors.Newf("WEBHOOK_DEBUG_PPROF_PORT must be a valid number, got: %s", cfg.Debug.PprofPort)
+			return errors.Errorf("WEBHOOK_DEBUG_PPROF_PORT must be a valid number, got: %s", cfg.Debug.PprofPort)
 		}
 
 		if port < 1024 || port > 65535 {
-			return errors.Newf("WEBHOOK_DEBUG_PPROF_PORT must be between 1024 and 65535, got: %d", port)
+			return errors.Errorf("WEBHOOK_DEBUG_PPROF_PORT must be between 1024 and 65535, got: %d", port)
 		}
 	}
 

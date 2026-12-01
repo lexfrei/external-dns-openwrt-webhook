@@ -183,7 +183,7 @@ func sectionsToCreate(endpoints []*endpoint.Endpoint, ownerID string) ([]newSect
 
 	for _, endp := range endpoints {
 		if !supported(endp) {
-			return nil, errors.Newf("unsupported record %s %s with %d targets", endp.RecordType, endp.DNSName, len(endp.Targets))
+			return nil, errors.Errorf("unsupported record %s %s with %d targets", endp.RecordType, endp.DNSName, len(endp.Targets))
 		}
 
 		for _, target := range endp.Targets {
