@@ -25,6 +25,7 @@ type fakeRouter struct {
 	mu       sync.Mutex
 	sessions []string // sessions handed out, last one is the only valid one
 	logins   int
+	timeouts []any // the timeout argument of each login, nil when absent
 	calls    []rpcCall
 	replies  []string // raw JSON for "result" or a full "error" object, consumed in order
 }
@@ -68,6 +69,7 @@ func (f *fakeRouter) ServeHTTP(writer http.ResponseWriter, request *http.Request
 
 	if call.Object == "session" && call.Method == "login" {
 		f.logins++
+		f.timeouts = append(f.timeouts, call.Args["timeout"])
 
 		if call.Session != nullSession || call.Args["username"] != testUser || call.Args["password"] != testPassword {
 			reply(`"result":[6]`)
@@ -256,4 +258,21 @@ func TestSession_IsFreshAndNeverLogsInAgain(t *testing.T) {
 			require.NoError(t, client.Call(t.Context(), "uci", "get", dhcpConfig, nil), "outside a batch the client logs in again")
 		})
 	}
+}
+
+// rpcd keeps a session until it has been idle for its timeout, 300 seconds
+// unless the login asks for less, and the ACL does not let a login destroy its
+// own session. A batch session is used once, so it asks for a short timeout;
+// the shared session keeps the default.
+func TestSession_AsksForAShortIdleTimeout(t *testing.T) {
+	t.Parallel()
+
+	router, client := newFake(t)
+
+	require.NoError(t, client.Call(t.Context(), "uci", "get", dhcpConfig, nil))
+
+	_, err := client.Session(t.Context())
+	require.NoError(t, err)
+
+	assert.Equal(t, []any{nil, float64(60)}, router.timeouts)
 }

@@ -5,9 +5,14 @@
 package e2e_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -315,4 +320,105 @@ func TestDnsmasqSurvivesRefusedCNAMEs(t *testing.T) {
 			assert.Contains(t, dnsmasqStarts(t), "down")
 		})
 	}
+}
+
+// sessionsWithTimeout counts the rpcd sessions with the given idle timeout.
+// BusyBox grep has no long options.
+func sessionsWithTimeout(t *testing.T, seconds string) int {
+	t.Helper()
+
+	count, err := strconv.Atoi(strings.TrimSpace(router(t, `ubus call session list | grep -c '"timeout": `+seconds+`,' || true`)))
+	require.NoError(t, err)
+
+	return count
+}
+
+// The ACL does not let the login destroy a session, so every batch session
+// stays behind until rpcd's idle timeout. This test checks that a batch
+// session asks for a 60-second timeout and the shared session keeps rpcd's
+// default of 300; TestRPCDDropsSessionsIdleForTheirTimeout checks that rpcd
+// honours such a timeout.
+//
+//nolint:paralleltest // one scenario against one shared router
+func TestBatchSessionsAskForAShortIdleTimeout(t *testing.T) {
+	prov := newProvider(connect(t))
+	ctx := t.Context()
+
+	_, err := prov.Records(ctx)
+	require.NoError(t, err)
+
+	long, short := sessionsWithTimeout(t, "300"), sessionsWithTimeout(t, "60")
+
+	const batches = 5
+
+	for range batches {
+		require.NoError(t, prov.ApplyChanges(ctx, &plan.Changes{Create: []*endpoint.Endpoint{ep(appName, endpoint.RecordTypeA, ipv4One)}}))
+		require.NoError(t, prov.ApplyChanges(ctx, &plan.Changes{Delete: []*endpoint.Endpoint{ep(appName, endpoint.RecordTypeA, ipv4One)}}))
+	}
+
+	assert.Equal(t, long, sessionsWithTimeout(t, "300"), "batches must not open long-lived sessions")
+	assert.Equal(t, short+2*batches, sessionsWithTimeout(t, "60"))
+}
+
+// rpcCall posts one ubus call and returns the raw JSON-RPC reply.
+func rpcCall(t *testing.T, session, object, method string, args map[string]any) string {
+	t.Helper()
+
+	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "call", "params": []any{session, object, method, args}})
+	require.NoError(t, err)
+
+	url := os.Getenv("OPENWRT_E2E_URL") + "/ubus"
+
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url, bytes.NewReader(body)) //nolint:gosec // the router URL comes from the test harness
+	require.NoError(t, err)
+
+	response, err := http.DefaultClient.Do(request) //nolint:gosec // the router URL comes from the test harness
+	require.NoError(t, err)
+
+	defer func() { _ = response.Body.Close() }()
+
+	reply, err := io.ReadAll(response.Body)
+	require.NoError(t, err)
+
+	return string(reply)
+}
+
+// A session asks rpcd for an idle timeout at login: rpcd drops it once it has
+// been idle that long, and every call restarts the clock. A 3-second session
+// stands in for the provider's 60-second batch session.
+//
+//nolint:paralleltest // one scenario against one shared router
+func TestRPCDDropsSessionsIdleForTheirTimeout(t *testing.T) {
+	connect(t)
+
+	login := rpcCall(t, "00000000000000000000000000000000", "session", "login", map[string]any{
+		"username": os.Getenv("OPENWRT_E2E_USERNAME"), "password": os.Getenv("OPENWRT_E2E_PASSWORD"), "timeout": 3,
+	})
+
+	var reply struct {
+		Result []json.RawMessage `json:"result"`
+	}
+
+	require.NoError(t, json.Unmarshal([]byte(login), &reply), login)
+	require.Len(t, reply.Result, 2, login)
+
+	var session struct {
+		ID string `json:"ubus_rpc_session"` //nolint:tagliatelle // rpcd wire format
+	}
+
+	require.NoError(t, json.Unmarshal(reply.Result[1], &session))
+
+	get := func() string {
+		return rpcCall(t, session.ID, "uci", "get", map[string]any{argConfig: configDHCP})
+	}
+
+	// Four seconds of use in all, two at a time: alive only if each call
+	// restarts the idle clock.
+	for range 2 {
+		time.Sleep(2 * time.Second)
+		require.Contains(t, get(), `"result":[0,`, "the session expired while in use")
+	}
+
+	time.Sleep(4 * time.Second)
+	assert.Contains(t, get(), "-32002", "the session outlived its idle timeout")
 }

@@ -27,7 +27,7 @@ flowchart LR
 
 ## ubus client
 
-The router exposes ubus over HTTP at `/ubus` (uhttpd-mod-ubus), and rpcd authorizes each call against the ACLs of the session. For reading records the client logs in on the first call and keeps the session; rpcd answers an expired session and a missing permission the same way, so on a permission error it logs in again and repeats the call once. A batch of changes instead gets a session of its own that is never replaced: if rpcd drops it, the remaining calls fail instead of moving to a new session.
+The router exposes ubus over HTTP at `/ubus` (uhttpd-mod-ubus), and rpcd authorizes each call against the ACLs of the session. For reading records the client logs in on the first call and keeps the session; rpcd answers an expired session and a missing permission the same way, so on a permission error it logs in again and repeats the call once. A batch of changes instead gets a session of its own that is never replaced: if rpcd drops it, the remaining calls fail instead of moving to a new session. The ACL does not let the login close a session, so a batch session stays until rpcd drops it for being idle; it asks for a 60-second idle timeout instead of rpcd's default of 300, so a batch session outlives its batch by at most a minute.
 
 ## Record model
 

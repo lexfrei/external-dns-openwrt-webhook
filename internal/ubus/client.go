@@ -38,6 +38,12 @@ const (
 	// JSON-RPC error uhttpd returns when the session is unknown or lacks the ACL.
 	rpcAccessDenied = -32002
 
+	// rpcd drops a session after this many idle seconds when the login asks
+	// for it, instead of its default of 300. The ACL does not let a login
+	// destroy its own session, so a batch session would otherwise outlive
+	// the batch by minutes.
+	batchSessionTimeout = 60
+
 	requestTimeout  = 30 * time.Second
 	maxResponseSize = 16 << 20
 )
@@ -83,7 +89,7 @@ func (c *Client) Call(ctx context.Context, object, method string, args, out any)
 	defer c.mu.Unlock()
 
 	if c.session == "" {
-		session, err := c.login(ctx)
+		session, err := c.login(ctx, 0)
 		if err != nil {
 			return err
 		}
@@ -98,7 +104,7 @@ func (c *Client) Call(ctx context.Context, object, method string, args, out any)
 
 	c.session = ""
 
-	session, err := c.login(ctx)
+	session, err := c.login(ctx, 0)
 	if err != nil {
 		return err
 	}
@@ -113,7 +119,7 @@ func (c *Client) Call(ctx context.Context, object, method string, args, out any)
 // continued in another session would commit only part of itself. Once rpcd
 // drops the session, every call fails with ErrPermissionDenied.
 func (c *Client) Session(ctx context.Context) (Caller, error) {
-	session, err := c.login(ctx)
+	session, err := c.login(ctx, batchSessionTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -130,12 +136,16 @@ func (p *pinned) Call(ctx context.Context, object, method string, args, out any)
 	return p.client.call(ctx, p.session, object, method, args, out)
 }
 
-func (c *Client) login(ctx context.Context) (string, error) {
+// login opens a session; idleTimeout is in seconds, 0 for rpcd's default.
+func (c *Client) login(ctx context.Context, idleTimeout int) (string, error) {
 	var reply struct {
 		Session string `json:"ubus_rpc_session"` //nolint:tagliatelle // rpcd wire format
 	}
 
-	credentials := map[string]string{"username": c.username, "password": c.password}
+	credentials := map[string]any{"username": c.username, "password": c.password}
+	if idleTimeout > 0 {
+		credentials["timeout"] = idleTimeout
+	}
 
 	err := c.call(ctx, nullSession, "session", "login", credentials, &reply)
 	if err != nil {
