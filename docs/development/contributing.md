@@ -18,20 +18,9 @@ npx markdownlint-cli2 "**/*.md"
 
 All of them run in CI and all must pass. Fix lint findings in the code; change the lint configuration only with a reason written next to the change.
 
-## Commits
+## Commits and pull requests
 
-Use [Conventional Commits](https://www.conventionalcommits.org/): `type(scope): description`, with a body that explains why the change is needed. The diff already shows what changed.
-
-| Type | Use for |
-| --- | --- |
-| `feat` | New features |
-| `fix` | Bug fixes |
-| `docs` | Documentation |
-| `refactor` | Restructuring without behavior change |
-| `test` | Tests |
-| `ci`, `build`, `chore` | Tooling and maintenance |
-
-Sign off your commits (`git commit --signoff`).
+Commit format, sign-off, attribution and pull request rules are in [CONTRIBUTING.md](https://github.com/lexfrei/external-dns-openwrt-webhook/blob/master/CONTRIBUTING.md).
 
 ## Tests
 
