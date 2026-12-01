@@ -1,0 +1,13 @@
+{
+	"external-dns": {
+		"description": "external-dns: manage DNS records in the dhcp config",
+		"read": {
+			"ubus": { "uci": [ "get" ] },
+			"uci": [ "dhcp" ]
+		},
+		"write": {
+			"ubus": { "uci": [ "add", "delete", "apply", "revert" ] },
+			"uci": [ "dhcp" ]
+		}
+	}
+}

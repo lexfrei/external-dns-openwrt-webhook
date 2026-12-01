@@ -63,7 +63,7 @@ jobs:
         with:
           # renovate: datasource=github-releases depName=golangci/golangci-lint
           version: v2.13.2
-          args: --timeout=5m
+          args: --timeout=5m --build-tags=e2e
 
       - name: markdownlint
         uses: DavidAnson/markdownlint-cli2-action@21c1be1b93ad9ed58fa840aacc3f279cde2a72ff # v24
@@ -95,10 +95,36 @@ jobs:
           flags: unittests
           name: codecov-umbrella
 
+  e2e:
+    name: E2E (OpenWrt ${{ matrix.openwrt }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        openwrt:
+          - "24.10.8"
+          - "25.12.6"
+    steps:
+      - name: Checkout PR code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run e2e tests against an OpenWrt container
+        env:
+          OPENWRT_VERSION: ${{ matrix.openwrt }}
+        run: ./hack/e2e.sh
+
   # Build containers only after lint, test and security succeed
   build-and-push:
     name: Build and Push (${{ matrix.arch }})
-    needs: [security, lint, test]
+    needs: [security, lint, test, e2e]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
