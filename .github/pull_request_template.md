@@ -13,7 +13,7 @@ Brief description of what this PR does and why.
 ## Testing
 
 - [ ] Unit tests pass locally (`go test -race ./...`)
-- [ ] Linters pass locally (`GOTOOLCHAIN=go1.26.6 golangci-lint run --build-tags=e2e ./...` with golangci-lint v2.14.0)
+- [ ] Linters pass locally (golangci-lint v2.15.0 built with the Go version in go.mod: `golangci-lint run --build-tags=e2e ./...`)
 - [ ] Markdown linting passes (`markdownlint-cli2 "**/*.md"`)
 - [ ] E2E tests pass locally (`./hack/e2e.sh`), if the change touches the provider or the router ACL
 - [ ] Manual testing completed (if applicable)
