@@ -27,7 +27,7 @@ A webhook provider for [external-dns](https://github.com/kubernetes-sigs/externa
 | `internal/middleware/` | HTTP request logging |
 | `api/webhook/`, `api/health/` | OpenAPI specs and the oapi-codegen output `generated.go` |
 | `e2e/` | End-to-end tests (build tag `e2e`) against OpenWrt in a container |
-| `hack/` | `e2e.sh` and the rpcd ACL `rpcd-acl.json` |
+| `hack/` | `e2e.sh`, `generate.sh` and the rpcd ACL `rpcd-acl.json` |
 | `docs/` | Documentation site (MkDocs); `docs/development/` covers setup and architecture |
 
 ## Commands
@@ -42,10 +42,10 @@ npx --yes markdownlint-cli2 "**/*.md"
 
 Lint with the golangci-lint version pinned in `.github/workflows/pr.yaml` and the Go toolchain from `go.mod`; a different version reports a different set of findings. Fix findings in the code; change `.golangci.yaml` only with the reason written next to the change. There is no Makefile.
 
-Regenerate `api/<name>/generated.go` from the repository root after changing `api/<name>/openapi.yaml` (`<name>` is `health` or `webhook`):
+Regenerate both `api/*/generated.go` files after changing an `api/*/openapi.yaml`. The generator is the oapi-codegen tool pinned in `go.mod`, so its version and the toolchain that builds it are fixed; CI runs the same script and fails on any difference:
 
 ```bash
-go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.5.1 --config api/health/.oapi-codegen.yaml api/health/openapi.yaml
+./hack/generate.sh
 ```
 
 ## Invariants
@@ -72,7 +72,7 @@ Markdown files and everything published to GitHub (PR bodies, issue bodies, revi
 
 ## What not to do
 
-- Do not edit `api/*/generated.go` or `go.sum` by hand; use oapi-codegen and `go get` / `go mod tidy`.
+- Do not edit `api/*/generated.go` or `go.sum` by hand; use `./hack/generate.sh` and `go get` / `go mod tidy`.
 - Do not add a third-party router or OpenWrt client library; `internal/ubus` is the client.
 - Do not widen `hack/rpcd-acl.json` beyond what the provider calls.
 - Do not disable a linter or a test to make CI pass.

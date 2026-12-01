@@ -87,9 +87,10 @@ python3 -m venv .venv
 
 ## Generated code
 
-`api/*/generated.go` is generated from the OpenAPI specs next to it with oapi-codegen. Run it from the repository root:
+`api/*/generated.go` is generated from the OpenAPI specs next to it with oapi-codegen, the version pinned as a tool in `go.mod`. Regenerate both files with:
 
 ```bash
-go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.5.1 \
-  --config api/health/.oapi-codegen.yaml api/health/openapi.yaml
+./hack/generate.sh
 ```
+
+The output depends on the generator's version and on the Go toolchain that builds it, which is why both come from `go.mod`. CI runs the script and fails if the committed files differ.
