@@ -3,21 +3,17 @@
   "extends": ["github>lexfrei/renovate-config"],
   "packageRules": [
     {
-      "description": "Pin Go version in Containerfile",
-      "matchManagers": ["dockerfile"],
-      "matchPackageNames": ["docker.io/library/golang"],
-      "versioning": "docker"
-    },
-    {
       "description": "Renovate ships several releases a day; the image pinned in renovate-config.yaml only runs the config validator, so batch its bumps weekly",
       "matchPackageNames": ["ghcr.io/renovatebot/renovate"],
       "schedule": ["before 6am on monday"]
     },
     {
-      "description": "Hold kin-openapi at 0.138.x. Every later release requires oasdiff/yaml v0.1.1, which brings in go-openapi/swag/loading, whose test imports github.com/go-openapi/testify/v2/assert/yaml - a package that module does not contain. go mod tidy fails on the bump, so Renovate cannot regenerate go.sum and the PR arrives as a go.mod-only change that CI rejects for a missing go.sum entry. Downgrading oasdiff/yaml is not possible, kin-openapi requires that exact version. Remove this rule once go mod tidy succeeds with a newer kin-openapi.",
+      "description": "Bump kin-openapi together with every go-openapi/swag module. A kin-openapi bump alone raises go-openapi/testify/v2 through jsonpointer, and the older swag/loading still in the graph has a test that imports a package testify/v2 has since removed, so go mod tidy fails and the PR arrives without a go.sum. The swag modules are indirect requirements, which Renovate leaves alone unless they are enabled here",
       "matchManagers": ["gomod"],
-      "matchPackageNames": ["github.com/getkin/kin-openapi"],
-      "allowedVersions": "<0.139.0"
+      "matchPackageNames": ["github.com/getkin/kin-openapi", "github.com/go-openapi/swag", "github.com/go-openapi/swag/**"],
+      "enabled": true,
+      "groupName": "kin-openapi",
+      "groupSlug": "kin-openapi"
     }
   ],
   "customManagers": [
