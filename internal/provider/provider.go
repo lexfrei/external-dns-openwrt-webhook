@@ -205,7 +205,9 @@ func sectionsToCreate(endpoints []*endpoint.Endpoint, ownerID string) ([]newSect
 }
 
 // supported reports whether dnsmasq can serve the endpoint from a domain or
-// cname section: no wildcards (hosts files have none) and one target per alias.
+// cname section: no wildcards (hosts files have none), one target per alias,
+// and addresses of the record's family, so that parseSection reads back the
+// record that was written.
 func supported(endp *endpoint.Endpoint) bool {
 	if strings.HasPrefix(endp.DNSName, "*") || len(endp.Targets) == 0 {
 		return false
@@ -213,7 +215,11 @@ func supported(endp *endpoint.Endpoint) bool {
 
 	switch endp.RecordType {
 	case endpoint.RecordTypeA, endpoint.RecordTypeAAAA:
-		return true
+		return !slices.ContainsFunc(endp.Targets, func(target string) bool {
+			addr, err := netip.ParseAddr(target)
+
+			return err != nil || addr.Is4() != (endp.RecordType == endpoint.RecordTypeA)
+		})
 	case endpoint.RecordTypeCNAME:
 		return len(endp.Targets) == 1
 	default:

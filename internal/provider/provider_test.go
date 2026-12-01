@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
 	"strconv"
 	"testing"
 
@@ -23,16 +24,18 @@ const (
 
 	typeDomain = "domain"
 	typeCNAME  = "cname"
+	typeHost   = "host"
 	keyType    = ".type"
 	keyIP      = "ip"
 	keyName    = "name"
 	keyOwner   = "external_dns"
 	callApply  = "uci.apply"
 
-	appName = "app.example.com"
-	ipv4One = "192.0.2.10"
-	ipv4Two = "192.0.2.11"
-	ipv6One = "2001:db8::10"
+	appName   = "app.example.com"
+	aliasName = "alias.example.com"
+	ipv4One   = "192.0.2.10"
+	ipv4Two   = "192.0.2.11"
+	ipv6One   = "2001:db8::10"
 )
 
 var errInjected = errors.New("injected failure")
@@ -121,7 +124,7 @@ func (f *fakeUCI) Call(_ context.Context, object, method string, args, out any) 
 			return errors.New("apply must be called with rollback=false")
 		}
 
-		if maps.EqualFunc(f.staged, f.committed, maps.Equal) {
+		if reflect.DeepEqual(f.staged, f.committed) {
 			return ubus.ErrNoData
 		}
 
@@ -179,10 +182,10 @@ func TestRecords_ReturnsOnlyOwnedRecordsGroupedByNameAndType(t *testing.T) {
 		domain(appName, ipv4Two, owner),
 		domain(appName, ipv4One, owner),
 		domain(appName, ipv6One, owner),
-		cname("alias.example.com", appName, owner),
+		cname(aliasName, appName, owner),
 		domain("manual.example.com", ipv4One, ""),
 		domain("foreign.example.com", ipv4One, otherOwner),
-		section{keyType: "host", keyName: "printer", keyIP: ipv4One, keyOwner: owner},
+		section{keyType: typeHost, keyName: "printer", keyIP: ipv4One, keyOwner: owner},
 		section{keyType: "dnsmasq", "domain": "lan"},
 	)
 
@@ -190,7 +193,7 @@ func TestRecords_ReturnsOnlyOwnedRecordsGroupedByNameAndType(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []*endpoint.Endpoint{
-		ep("alias.example.com", endpoint.RecordTypeCNAME, appName),
+		ep(aliasName, endpoint.RecordTypeCNAME, appName),
 		ep(appName, endpoint.RecordTypeA, ipv4One, ipv4Two),
 		ep(appName, endpoint.RecordTypeAAAA, ipv6One),
 	}, records)
@@ -229,7 +232,7 @@ func TestApplyChanges_CreateMarksSectionsAndAppliesOnce(t *testing.T) {
 	err := newProvider(fake).ApplyChanges(t.Context(), &plan.Changes{Create: []*endpoint.Endpoint{
 		ep(appName, endpoint.RecordTypeA, ipv4One, ipv4Two),
 		ep(appName, endpoint.RecordTypeAAAA, ipv6One),
-		ep("alias.example.com", endpoint.RecordTypeCNAME, appName+"."),
+		ep(aliasName, endpoint.RecordTypeCNAME, appName+"."),
 	}})
 
 	require.NoError(t, err)
@@ -356,7 +359,7 @@ func TestAdjustEndpoints_KeepsOnlyWhatDnsmasqCanServe(t *testing.T) {
 	adjusted, err := newProvider(newFakeUCI()).AdjustEndpoints([]*endpoint.Endpoint{
 		withTTL,
 		ep(appName, endpoint.RecordTypeAAAA, ipv6One),
-		ep("alias.example.com", endpoint.RecordTypeCNAME, appName),
+		ep(aliasName, endpoint.RecordTypeCNAME, appName),
 		ep("two.example.com", endpoint.RecordTypeCNAME, appName, "other.example.com"),
 		ep("*.wild.example.com", endpoint.RecordTypeA, ipv4One),
 		ep(appName, endpoint.RecordTypeTXT, "text"),
@@ -367,6 +370,37 @@ func TestAdjustEndpoints_KeepsOnlyWhatDnsmasqCanServe(t *testing.T) {
 	assert.Equal(t, []*endpoint.Endpoint{
 		ep(appName, endpoint.RecordTypeA, ipv4One),
 		ep(appName, endpoint.RecordTypeAAAA, ipv6One),
-		ep("alias.example.com", endpoint.RecordTypeCNAME, appName),
+		ep(aliasName, endpoint.RecordTypeCNAME, appName),
 	}, adjusted)
+}
+
+// A target that does not fit the record type would be written to the router
+// but read back as another record or not at all, so external-dns would create
+// it again on every sync.
+func TestAdjustEndpoints_DropsTargetsOfTheWrongFamily(t *testing.T) {
+	t.Parallel()
+
+	adjusted, err := newProvider(newFakeUCI()).AdjustEndpoints([]*endpoint.Endpoint{
+		ep(appName, endpoint.RecordTypeA, ipv6One),
+		ep(appName, endpoint.RecordTypeAAAA, ipv4One),
+		ep(appName, endpoint.RecordTypeA, "::ffff:"+ipv4One),
+		ep(appName, endpoint.RecordTypeA, "router"),
+		ep(appName, endpoint.RecordTypeA, ipv4One, "router"),
+	})
+
+	require.NoError(t, err)
+	assert.Empty(t, adjusted)
+}
+
+func TestApplyChanges_RejectsTargetsOfTheWrongFamily(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeUCI()
+
+	err := newProvider(fake).ApplyChanges(t.Context(), &plan.Changes{Create: []*endpoint.Endpoint{
+		ep(appName, endpoint.RecordTypeA, ipv6One),
+	}})
+
+	require.Error(t, err)
+	assert.Empty(t, fake.committed)
 }
