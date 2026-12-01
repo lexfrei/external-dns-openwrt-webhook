@@ -1,6 +1,6 @@
 module github.com/lexfrei/external-dns-openwrt-webhook
 
-go 1.26.6
+go 1.27.4
 
 require (
 	github.com/cockroachdb/errors v1.14.0

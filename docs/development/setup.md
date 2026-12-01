@@ -34,7 +34,7 @@ The script starts the official `openwrt/rootfs` image in a privileged container,
 CI runs golangci-lint v2.14.0. Use the same version, with the Go toolchain from `go.mod` and the `e2e` build tag:
 
 ```bash
-GOTOOLCHAIN=go1.26.6 golangci-lint run --build-tags=e2e ./...
+GOTOOLCHAIN=go1.27.4 golangci-lint run --build-tags=e2e ./...
 ```
 
 Markdown is checked with markdownlint:
