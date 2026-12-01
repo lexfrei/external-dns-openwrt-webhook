@@ -19,6 +19,18 @@
   "customManagers": [
     {
       "customType": "regex",
+      "description": "Track the OpenWrt release the e2e matrix boots. The datasource is the rootfs image e2e pulls, not the source tags, because an image can follow a release tag by days; tags of other architectures, snapshots and release candidates do not match the extract pattern and are skipped",
+      "matchStrings": [
+        "\\n\\s+openwrt:\\n\\s+- \"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""
+      ],
+      "depNameTemplate": "openwrt/rootfs",
+      "datasourceTemplate": "docker",
+      "extractVersionTemplate": "^x86-64-(?<version>\\d+\\.\\d+\\.\\d+)$",
+      "versioningTemplate": "semver",
+      "managerFilePatterns": ["/^\\.github/workflows/pr\\.yaml$/"]
+    },
+    {
+      "customType": "regex",
       "description": "Update digest-pinned tool images in GitHub Actions workflows. The tag is there for humans; the digest is what docker resolves, so both have to move together and a single matchString keeps them in step",
       "matchStrings": [
         "# renovate: datasource=(?<datasource>.*?) depName=(?<depName>.*?)\\n\\s+[A-Z_]+_IMAGE=\"[^\"]+:(?<currentValue>[^\"@]+)@(?<currentDigest>sha256:[a-f0-9]{64})\""

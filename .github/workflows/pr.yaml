@@ -247,8 +247,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Renovate moves the first entry to the newest openwrt/rootfs
+        # release image (see renovate.json).
         openwrt:
-          - "24.10.8"
           - "25.12.6"
     steps:
       - name: Checkout PR code
