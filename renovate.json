@@ -3,10 +3,31 @@
   "extends": ["github>lexfrei/renovate-config"],
   "packageRules": [
     {
+      "description": "Pin Go version in Containerfile",
+      "matchManagers": ["dockerfile"],
+      "matchPackageNames": ["docker.io/library/golang"],
+      "versioning": "docker"
+    },
+    {
+      "description": "Renovate ships several releases a day; the image pinned in renovate-config.yaml only runs the config validator, so batch its bumps weekly",
+      "matchPackageNames": ["ghcr.io/renovatebot/renovate"],
+      "schedule": ["before 6am on monday"]
+    },
+    {
       "description": "Hold kin-openapi at 0.138.x. Every later release requires oasdiff/yaml v0.1.1, which brings in go-openapi/swag/loading, whose test imports github.com/go-openapi/testify/v2/assert/yaml - a package that module does not contain. go mod tidy fails on the bump, so Renovate cannot regenerate go.sum and the PR arrives as a go.mod-only change that CI rejects for a missing go.sum entry. Downgrading oasdiff/yaml is not possible, kin-openapi requires that exact version. Remove this rule once go mod tidy succeeds with a newer kin-openapi.",
       "matchManagers": ["gomod"],
       "matchPackageNames": ["github.com/getkin/kin-openapi"],
       "allowedVersions": "<0.139.0"
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Update digest-pinned tool images in GitHub Actions workflows. The tag is there for humans; the digest is what docker resolves, so both have to move together and a single matchString keeps them in step",
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>.*?) depName=(?<depName>.*?)\\n\\s+[A-Z_]+_IMAGE=\"[^\"]+:(?<currentValue>[^\"@]+)@(?<currentDigest>sha256:[a-f0-9]{64})\""
+      ],
+      "managerFilePatterns": ["/^\\.github/workflows/.*\\.ya?ml$/"]
     }
   ]
 }
