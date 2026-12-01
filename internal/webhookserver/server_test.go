@@ -45,12 +45,16 @@ func (f *fakeProvider) AdjustEndpoints(endpoints []*endpoint.Endpoint) ([]*endpo
 	return endpoints[:1], f.err
 }
 
+func testFilter() *endpoint.DomainFilter {
+	return endpoint.NewDomainFilterWithExclusions([]string{"example.com"}, []string{"internal.example.com"})
+}
+
 // do sends a request the way external-dns does: bodies are its own types
 // marshalled to JSON.
 func do(t *testing.T, prov *fakeProvider, method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 
-	filter := endpoint.NewDomainFilterWithExclusions([]string{"example.com"}, []string{"internal.example.com"})
+	filter := testFilter()
 	handler := webhookserver.Handler(prov, *filter)
 
 	var payload bytes.Buffer
@@ -173,4 +177,19 @@ func TestAdjustRecords_ReturnsProviderResult(t *testing.T) {
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &adjusted))
 	require.Len(t, adjusted, 1)
 	assert.Equal(t, appName, adjusted[0].DNSName)
+}
+
+// A field a newer external-dns adds must not turn every apply into a 400,
+// which external-dns never retries.
+func TestSetRecords_IgnoresUnknownFields(t *testing.T) {
+	t.Parallel()
+
+	prov := &fakeProvider{}
+	body := json.RawMessage(`{"create":[{"dnsName":"` + appName + `","recordType":"A","targets":["` + ipv4One + `"],"future":1}],"future":[]}`)
+
+	response := do(t, prov, http.MethodPost, "/records", body)
+
+	require.Equal(t, http.StatusNoContent, response.Code, response.Body.String())
+	require.NotNil(t, prov.applied)
+	assert.Equal(t, []*endpoint.Endpoint{{DNSName: appName, RecordType: endpoint.RecordTypeA, Targets: endpoint.Targets{ipv4One}}}, prov.applied.Create)
 }
