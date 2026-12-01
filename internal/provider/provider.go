@@ -20,8 +20,9 @@ import (
 )
 
 // The rpcd contract: the provider calls the uci methods get, add, delete,
-// apply with rollback false, and revert, always on the dhcp config, and treats
-// ubus.ErrNoData from apply and revert as "nothing was staged".
+// apply with rollback false, and revert, always on the dhcp config. It relies
+// on rpcd answering ubus.ErrNoData to apply when the session has nothing
+// staged, and ubus.ErrNotFound to delete when the section is gone.
 // hack/rpcd-acl.json grants exactly these calls;
 // TestRPCDContract_ACLGrantsExactlyTheCallsMade pins both, and the e2e test
 // checks the statuses against a real rpcd.
@@ -43,24 +44,27 @@ const (
 	maxLabelLength    = 63
 )
 
-// Caller invokes a ubus object method; *ubus.Client implements it.
-type Caller interface {
-	Call(ctx context.Context, object, method string, args, out any) error
+// Router is the connection to rpcd; *ubus.Client implements it. Call may log
+// in again when rpcd drops the session. Session returns a Caller bound to a
+// new session that never logs in again, so a batch cannot span two sessions.
+type Router interface {
+	ubus.Caller
+	Session(ctx context.Context) (ubus.Caller, error)
 }
 
 // Provider implements DNSProvider on top of /etc/config/dhcp.
 type Provider struct {
-	client  Caller
+	client  Router
 	ownerID string
 	filter  endpoint.DomainFilterInterface
 
-	// rpcd stages uci changes per session and the client shares one session,
-	// so concurrent batches would commit or revert each other's changes.
+	// Serializes batches with each other and with Records, so that a batch
+	// deletes exactly the sections it read.
 	mu sync.Mutex
 }
 
 // New returns a provider that manages only the sections marked with ownerID.
-func New(client Caller, ownerID string, filter endpoint.DomainFilterInterface) *Provider {
+func New(client Router, ownerID string, filter endpoint.DomainFilterInterface) *Provider {
 	return &Provider{client: client, ownerID: ownerID, filter: filter}
 }
 
@@ -77,7 +81,7 @@ func (p *Provider) Records(ctx context.Context) ([]*endpoint.Endpoint, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	records, err := p.owned(ctx)
+	records, err := p.owned(ctx, p.client)
 	if err != nil {
 		return nil, err
 	}
@@ -147,9 +151,12 @@ func parseSection(options map[string]any) (record, bool) {
 	}
 }
 
-// ApplyChanges stages every deletion and creation in the rpcd session and
-// commits them with a single uci apply, so dnsmasq reloads once per batch and
-// a failed batch leaves the router untouched.
+// ApplyChanges reads the owned sections, stages every deletion and creation
+// and commits them with a single uci apply, all in one rpcd session of its
+// own, so dnsmasq reloads once per batch. A batch that fails before the apply
+// commits nothing: rpcd keeps staged changes in the session, and the provider
+// reverts them, or they are gone with a lost session.
+// TestApplyChanges_SessionLostMidBatchFailsWithNothingCommitted pins this.
 func (p *Provider) ApplyChanges(ctx context.Context, changes *plan.Changes) error {
 	dnsmetrics.DNSChangesApplied.WithLabelValues("create").Observe(float64(len(changes.Create)))
 	dnsmetrics.DNSChangesApplied.WithLabelValues("update").Observe(float64(len(changes.UpdateNew)))
@@ -166,17 +173,18 @@ func (p *Provider) ApplyChanges(ctx context.Context, changes *plan.Changes) erro
 	defer p.mu.Unlock()
 
 	start := time.Now()
-	err := p.stageAndApply(ctx, toDelete, toCreate)
 	status := "success"
+
+	session, err := p.client.Session(ctx)
+	if err == nil {
+		err = p.stageAndApply(ctx, session, toDelete, toCreate)
+		if err != nil {
+			revert(ctx, session)
+		}
+	}
 
 	if err != nil {
 		status = "error"
-
-		// The request context may already be cancelled; the staged delta must not outlive it.
-		revertErr := p.client.Call(context.WithoutCancel(ctx), uciObject, "revert", map[string]any{argConfig: uciConfig}, nil)
-		if revertErr != nil && !errors.Is(revertErr, ubus.ErrNoData) {
-			slog.ErrorContext(ctx, "failed to revert staged uci changes", "error", revertErr)
-		}
 	}
 
 	dnsmetrics.DNSOperationsTotal.WithLabelValues("apply", status).Inc()
@@ -308,12 +316,12 @@ func (p *Provider) AdjustEndpoints(endpoints []*endpoint.Endpoint) ([]*endpoint.
 
 // owned reads the dhcp config and returns the provider's sections sorted by
 // name, type and target, so that equal name and type are adjacent.
-func (p *Provider) owned(ctx context.Context) ([]record, error) {
+func (p *Provider) owned(ctx context.Context, caller ubus.Caller) ([]record, error) {
 	var reply struct {
 		Values map[string]map[string]any `json:"values"`
 	}
 
-	err := p.client.Call(ctx, uciObject, "get", map[string]any{argConfig: uciConfig}, &reply)
+	err := caller.Call(ctx, uciObject, "get", map[string]any{argConfig: uciConfig}, &reply)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to read dhcp config")
 	}
@@ -345,16 +353,28 @@ func (p *Provider) owned(ctx context.Context) ([]record, error) {
 	return records, nil
 }
 
-func (p *Provider) stageAndApply(ctx context.Context, toDelete, toCreate []*endpoint.Endpoint) error {
+// revert drops what the failed batch staged. The request context may already
+// be cancelled; the staged changes must not outlive it. A lost session took
+// them with it.
+func revert(ctx context.Context, session ubus.Caller) {
+	err := session.Call(context.WithoutCancel(ctx), uciObject, "revert", map[string]any{argConfig: uciConfig}, nil)
+	if err != nil && !errors.Is(err, ubus.ErrNoData) && !errors.Is(err, ubus.ErrPermissionDenied) {
+		slog.ErrorContext(ctx, "failed to revert staged uci changes", "error", err)
+	}
+}
+
+func (p *Provider) stageAndApply(ctx context.Context, session ubus.Caller, toDelete, toCreate []*endpoint.Endpoint) error {
 	sections, err := sectionsToCreate(toCreate, p.ownerID)
 	if err != nil {
 		return err
 	}
 
-	existing, err := p.owned(ctx)
+	existing, err := p.owned(ctx, session)
 	if err != nil {
 		return err
 	}
+
+	staged := 0
 
 	for _, rec := range existing {
 		if !slices.ContainsFunc(toDelete, func(endp *endpoint.Endpoint) bool {
@@ -364,23 +384,33 @@ func (p *Provider) stageAndApply(ctx context.Context, toDelete, toCreate []*endp
 		}
 
 		// ErrNotFound: someone else removed the section after it was read.
-		err = p.client.Call(ctx, uciObject, "delete", map[string]any{argConfig: uciConfig, "section": rec.section}, nil)
-		if err != nil && !errors.Is(err, ubus.ErrNotFound) {
+		err = session.Call(ctx, uciObject, "delete", map[string]any{argConfig: uciConfig, "section": rec.section}, nil)
+		if errors.Is(err, ubus.ErrNotFound) {
+			continue
+		}
+
+		if err != nil {
 			return errors.Wrapf(err, "failed to delete %s record %s", rec.recordType, rec.name)
 		}
+
+		staged++
 	}
 
 	for _, sec := range sections {
 		args := map[string]any{argConfig: uciConfig, "type": sec.sectionType, "values": sec.values}
 
-		err = p.client.Call(ctx, uciObject, "add", args, nil)
+		err = session.Call(ctx, uciObject, "add", args, nil)
 		if err != nil {
 			return errors.Wrapf(err, "failed to add %s section %v", sec.sectionType, sec.values)
 		}
+
+		staged++
 	}
 
-	err = p.client.Call(ctx, uciObject, "apply", map[string]any{"rollback": false}, nil)
-	if err != nil && !errors.Is(err, ubus.ErrNoData) {
+	// "No data" means the session had nothing staged: success for a batch
+	// whose deletions were all gone already, lost changes for any other.
+	err = session.Call(ctx, uciObject, "apply", map[string]any{"rollback": false}, nil)
+	if err != nil && (staged > 0 || !errors.Is(err, ubus.ErrNoData)) {
 		return errors.Wrap(err, "failed to apply dhcp config")
 	}
 

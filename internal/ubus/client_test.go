@@ -109,6 +109,13 @@ func (f *fakeRouter) expireSession() {
 	f.sessions = append(f.sessions, "expired")
 }
 
+func (f *fakeRouter) reply(raw string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.replies = append(f.replies, raw)
+}
+
 func newFake(t *testing.T, replies ...string) (*fakeRouter, *ubus.Client) {
 	t.Helper()
 
@@ -216,4 +223,37 @@ func TestNew_AcceptsSelfSignedCertificateOnlyWhenAsked(t *testing.T) {
 
 	lenient := ubus.New(server.URL, testUser, testPassword, true)
 	require.NoError(t, lenient.Call(t.Context(), "uci", "get", nil, nil))
+}
+
+// rpcd stages uci changes per session. A batch must not continue in a new
+// session after its own is gone, or part of it is committed without the rest.
+func TestSession_IsFreshAndNeverLogsInAgain(t *testing.T) {
+	t.Parallel()
+
+	for name, lose := range map[string]func(router *fakeRouter){
+		"session expired": func(router *fakeRouter) { router.expireSession() },
+		"uci status 6":    func(router *fakeRouter) { router.reply(`"result":[6]`) },
+		"JSON-RPC -32002": func(router *fakeRouter) { router.reply(`"error":{"code":-32002,"message":"Access denied"}`) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			router, client := newFake(t)
+
+			require.NoError(t, client.Call(t.Context(), "uci", "get", dhcpConfig, nil))
+
+			session, err := client.Session(t.Context())
+			require.NoError(t, err)
+			require.NoError(t, session.Call(t.Context(), "uci", "add", dhcpConfig, nil))
+			assert.Equal(t, 2, router.logins, "a batch starts in a session of its own")
+
+			lose(router)
+
+			err = session.Call(t.Context(), "uci", "apply", nil, nil)
+			require.ErrorIs(t, err, ubus.ErrPermissionDenied)
+			assert.Equal(t, 2, router.logins, "no login after the session was lost")
+
+			require.NoError(t, client.Call(t.Context(), "uci", "get", dhcpConfig, nil), "outside a batch the client logs in again")
+		})
+	}
 }

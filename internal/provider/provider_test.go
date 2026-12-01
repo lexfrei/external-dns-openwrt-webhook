@@ -32,6 +32,8 @@ const (
 	callApply   = "uci.apply"
 	configDHCP  = "dhcp"
 	firstDelete = "uci.delete#1"
+	firstGet    = "uci.get#1"
+	secondAdd   = "uci.add#2"
 
 	appName   = "app.example.com"
 	aliasName = "alias.example.com"
@@ -45,15 +47,53 @@ var errInjected = errors.New("injected failure")
 type section map[string]any
 
 // fakeUCI emulates the rpcd uci object: add and delete are staged per
-// session and become visible in committed only after apply.
+// session and become visible in committed only after apply. Session opens a
+// new session with nothing staged; Call stands for the client's own session,
+// which it logs in again whenever rpcd drops it.
 type fakeUCI struct {
 	committed map[string]section
 	staged    map[string]section
 	nextID    int
 	calls     []string
-	failOn    string            // "uci.add#2" fails the second uci.add
+	failOn    string            // secondAdd fails the second uci.add
 	before    map[string]func() // runs before the call it is keyed by, as failOn
 	seen      map[string]int
+
+	session  int    // the latest session; staged belongs to it
+	sessions int    // sessions opened by Session
+	expireOn string // drops the latest session at this call, as failOn
+	expired  bool
+}
+
+type fakeSession struct {
+	fake *fakeUCI
+	id   int
+}
+
+func (s *fakeSession) Call(ctx context.Context, object, method string, args, out any) error {
+	fake := s.fake
+	key := object + "." + method + "#" + strconv.Itoa(fake.seen[object+"."+method]+1)
+
+	if fake.expireOn == key {
+		fake.expired = true
+	}
+
+	if s.id != fake.session || fake.expired {
+		fake.seen[object+"."+method]++
+
+		return ubus.ErrPermissionDenied
+	}
+
+	return fake.call(ctx, object, method, args, out)
+}
+
+func (f *fakeUCI) Session(context.Context) (ubus.Caller, error) {
+	f.sessions++
+	f.session++
+	f.expired = false
+	f.staged = maps.Clone(f.committed)
+
+	return &fakeSession{fake: f, id: f.session}, nil
 }
 
 func newFakeUCI(sections ...section) *fakeUCI {
@@ -82,7 +122,19 @@ func cname(alias, target, marker string) section {
 	return section{keyType: typeCNAME, "cname": alias, "target": target, keyOwner: marker}
 }
 
-func (f *fakeUCI) Call(_ context.Context, object, method string, args, out any) error {
+// Call is the client's own session: a dropped session is replaced by a new
+// one with nothing staged.
+func (f *fakeUCI) Call(ctx context.Context, object, method string, args, out any) error {
+	if f.expired {
+		f.session++
+		f.expired = false
+		f.staged = maps.Clone(f.committed)
+	}
+
+	return f.call(ctx, object, method, args, out)
+}
+
+func (f *fakeUCI) call(_ context.Context, object, method string, args, out any) error {
 	name := object + "." + method
 	f.calls = append(f.calls, name)
 	f.seen[name]++
@@ -224,7 +276,7 @@ func TestRecords_PropagatesRouterError(t *testing.T) {
 	t.Parallel()
 
 	fake := newFakeUCI()
-	fake.failOn = "uci.get#1"
+	fake.failOn = firstGet
 
 	_, err := newProvider(fake).Records(t.Context())
 
@@ -291,7 +343,7 @@ func TestApplyChanges_UpdateReplacesTargets(t *testing.T) {
 func TestApplyChanges_FailureRevertsStagedChanges(t *testing.T) {
 	t.Parallel()
 
-	for _, failOn := range []string{"uci.add#2", firstDelete, "uci.apply#1"} {
+	for _, failOn := range []string{secondAdd, firstDelete, callApply + "#1"} {
 		t.Run(failOn, func(t *testing.T) {
 			t.Parallel()
 
@@ -433,4 +485,56 @@ func TestApplyChanges_SectionAlreadyGoneIsDeleted(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Empty(t, fake.owned(owner))
+}
+
+// A batch lives in one rpcd session. Losing it at any step must fail the
+// batch with nothing committed, never finish it in another session.
+func TestApplyChanges_SessionLostMidBatchFailsWithNothingCommitted(t *testing.T) {
+	t.Parallel()
+
+	for _, step := range []string{firstGet, firstDelete, "uci.add#1", secondAdd, callApply + "#1"} {
+		t.Run(step, func(t *testing.T) {
+			t.Parallel()
+
+			fake := newFakeUCI(domain("old.example.com", ipv4One, owner))
+			fake.expireOn = step
+
+			err := newProvider(fake).ApplyChanges(t.Context(), &plan.Changes{
+				Delete: []*endpoint.Endpoint{ep("old.example.com", endpoint.RecordTypeA, ipv4One)},
+				Create: []*endpoint.Endpoint{ep(appName, endpoint.RecordTypeA, ipv4One, ipv4Two)},
+			})
+
+			require.ErrorIs(t, err, ubus.ErrPermissionDenied)
+			assert.Equal(t, []string{"domain old.example.com " + ipv4One}, fake.owned(owner))
+			assert.Equal(t, 1, fake.sessions)
+		})
+	}
+}
+
+// rpcd answers apply with "no data" when the session has nothing staged. After
+// changes were staged, that answer means they were lost.
+func TestApplyChanges_NoDataAfterStagingIsAnError(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeUCI()
+	fake.before = map[string]func(){callApply + "#1": func() { fake.staged = maps.Clone(fake.committed) }}
+
+	err := newProvider(fake).ApplyChanges(t.Context(), &plan.Changes{
+		Create: []*endpoint.Endpoint{ep(appName, endpoint.RecordTypeA, ipv4One)},
+	})
+
+	require.ErrorIs(t, err, ubus.ErrNoData)
+	assert.Empty(t, fake.committed)
+}
+
+func TestRecords_LogsInAgainAfterTheSessionExpired(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeUCI(domain(appName, ipv4One, owner))
+	fake.expired = true
+
+	records, err := newProvider(fake).Records(t.Context())
+
+	require.NoError(t, err)
+	assert.Len(t, records, 1)
 }

@@ -69,17 +69,26 @@ func New(baseURL, username, password string, skipTLSVerify bool) *Client {
 	}
 }
 
+// Caller invokes a method on a ubus object.
+type Caller interface {
+	Call(ctx context.Context, object, method string, args, out any) error
+}
+
 // Call invokes method on a ubus object and decodes the reply into out, which
-// may be nil. A non-zero ubus status is returned as a StatusError.
+// may be nil. A non-zero ubus status is returned as a StatusError. When rpcd
+// denies the call, Call logs in again once and repeats it, because an expired
+// session and a missing ACL look the same.
 func (c *Client) Call(ctx context.Context, object, method string, args, out any) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	if c.session == "" {
-		err := c.login(ctx)
+		session, err := c.login(ctx)
 		if err != nil {
 			return err
 		}
+
+		c.session = session
 	}
 
 	err := c.call(ctx, c.session, object, method, args, out)
@@ -87,18 +96,41 @@ func (c *Client) Call(ctx context.Context, object, method string, args, out any)
 		return err
 	}
 
-	// An expired session and a missing ACL look the same; a fresh login tells them apart.
 	c.session = ""
 
-	err = c.login(ctx)
+	session, err := c.login(ctx)
 	if err != nil {
 		return err
 	}
 
+	c.session = session
+
 	return c.call(ctx, c.session, object, method, args, out)
 }
 
-func (c *Client) login(ctx context.Context) error {
+// Session logs in and returns a Caller bound to that new session alone. It
+// never logs in again: rpcd stages uci changes per session, and a batch that
+// continued in another session would commit only part of itself. Once rpcd
+// drops the session, every call fails with ErrPermissionDenied.
+func (c *Client) Session(ctx context.Context) (Caller, error) {
+	session, err := c.login(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	return &pinned{client: c, session: session}, nil
+}
+
+type pinned struct {
+	client  *Client
+	session string
+}
+
+func (p *pinned) Call(ctx context.Context, object, method string, args, out any) error {
+	return p.client.call(ctx, p.session, object, method, args, out)
+}
+
+func (c *Client) login(ctx context.Context) (string, error) {
 	var reply struct {
 		Session string `json:"ubus_rpc_session"` //nolint:tagliatelle // rpcd wire format
 	}
@@ -107,16 +139,14 @@ func (c *Client) login(ctx context.Context) error {
 
 	err := c.call(ctx, nullSession, "session", "login", credentials, &reply)
 	if err != nil {
-		return errors.Wrap(err, "ubus login failed")
+		return "", errors.Wrap(err, "ubus login failed")
 	}
 
 	if reply.Session == "" {
-		return errors.New("ubus login returned no session")
+		return "", errors.New("ubus login returned no session")
 	}
 
-	c.session = reply.Session
-
-	return nil
+	return reply.Session, nil
 }
 
 type rpcRequest struct {
