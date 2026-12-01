@@ -43,16 +43,11 @@ func New(prov provider.DNSProvider, filter endpoint.DomainFilter) *Server {
 func (s *Server) Negotiate(w http.ResponseWriter, r *http.Request, _ webhook.NegotiateParams) {
 	slog.InfoContext(r.Context(), "negotiate called")
 
-	// Return configured domain filters
-	filters := s.filter.Filters
-
-	response := webhook.Filters{
-		Filters: &filters,
-	}
-
 	w.Header().Set("Content-Type", "application/external.dns.webhook+json;version=1")
 	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(response)
+	// external-dns decodes the body into endpoint.DomainFilter, whose JSON form
+	// (include/exclude) differs from the Filters schema in the OpenAPI spec.
+	_ = json.NewEncoder(w).Encode(&s.filter)
 }
 
 // GetRecords returns all DNS records from the router.
