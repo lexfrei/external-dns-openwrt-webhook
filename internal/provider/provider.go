@@ -37,11 +37,12 @@ const (
 	optionCNAME  = typeCNAME
 	optionTarget = "target"
 
-	// ownerOption carries the ownership contract. A section is the provider's
-	// when this option equals the owner ID and parseSection accepts it; the
-	// provider reads and deletes only such sections and writes the option
-	// on every section it adds. TestOwnershipContract pins it. dnsmasq's
-	// init script ignores options it does not know.
+	// ownerOption carries the ownership contract. A section is the
+	// provider's when this option equals the owner ID, which config.Load
+	// limits to 1 to 63 ASCII letters, digits, ".", "_" or "-". The provider
+	// returns and deletes only such sections and writes the option on every
+	// section it adds. TestOwnershipContract pins it. dnsmasq's init script
+	// ignores options it does not know.
 	ownerOption = "external_dns"
 
 	maxHostnameLength = 253

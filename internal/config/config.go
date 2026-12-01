@@ -56,6 +56,9 @@ const (
 	envUsername  = "WEBHOOK_OPENWRT_USERNAME"
 	envPassword  = "WEBHOOK_OPENWRT_PASSWORD" //nolint:gosec // a variable name, not a credential
 	envPprofPort = "WEBHOOK_DEBUG_PPROF_PORT"
+	envOwnerID   = "WEBHOOK_OPENWRT_OWNER_ID"
+
+	maxOwnerIDLength = 63
 )
 
 // environment is the configuration contract: every variable the webhook
@@ -74,7 +77,7 @@ func environment() []struct {
 		{"openwrt.username", envUsername, nil},
 		{"openwrt.password", envPassword, nil},
 		{"openwrt.skip_tls_verify", "WEBHOOK_OPENWRT_SKIP_TLS_VERIFY", false},
-		{"openwrt.owner_id", "WEBHOOK_OPENWRT_OWNER_ID", "external-dns"},
+		{"openwrt.owner_id", envOwnerID, "external-dns"},
 		{"domain_filter.filters", "WEBHOOK_DOMAIN_FILTER", nil},
 		{"domain_filter.exclude_filters", "WEBHOOK_EXCLUDE_DOMAIN_FILTER", nil},
 		{"server.host", "WEBHOOK_SERVER_HOST", "localhost"},
@@ -145,6 +148,11 @@ func validate(cfg *Config) error {
 		}
 	}
 
+	if !isOwnerID(cfg.OpenWrt.OwnerID) {
+		return errors.Errorf("%s must be 1 to %d ASCII letters, digits, '.', '_' or '-', got %q",
+			envOwnerID, maxOwnerIDLength, cfg.OpenWrt.OwnerID)
+	}
+
 	if cfg.Debug.PprofEnabled {
 		port, err := strconv.Atoi(cfg.Debug.PprofPort)
 		if err != nil {
@@ -157,4 +165,24 @@ func validate(cfg *Config) error {
 	}
 
 	return nil
+}
+
+// isOwnerID is the charset the ownership contract allows. uci and rpcd store
+// any valid UTF-8 verbatim, but the ID is compared byte for byte on every
+// read, and an ID that is not valid UTF-8 cannot be written to the router as
+// given; a short ASCII ID also reads unambiguously in uci show and in a shell.
+func isOwnerID(ownerID string) bool {
+	if ownerID == "" || len(ownerID) > maxOwnerIDLength {
+		return false
+	}
+
+	for _, char := range []byte(ownerID) {
+		valid := char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' ||
+			char == '.' || char == '_' || char == '-'
+		if !valid {
+			return false
+		}
+	}
+
+	return true
 }

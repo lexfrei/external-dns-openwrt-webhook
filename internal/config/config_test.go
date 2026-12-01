@@ -2,8 +2,10 @@ package config_test
 
 import (
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/lexfrei/external-dns-openwrt-webhook/internal/config"
@@ -153,4 +155,55 @@ func TestEnvironmentReferenceMatchesContract(t *testing.T) {
 	slices.Sort(documented)
 	slices.Sort(declared)
 	assert.Equal(t, declared, documented)
+}
+
+// An empty owner ID would mark the provider's sections with an empty
+// external_dns option. viper treats an empty variable as unset, but a config
+// file can still set the empty string.
+func TestLoad_RejectsEmptyOwnerIDFromConfigFile(t *testing.T) {
+	setRequired(t)
+	t.Setenv("WEBHOOK_OPENWRT_OWNER_ID", "")
+
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("openwrt:\n  owner_id: \"\"\n"), 0o600))
+	t.Chdir(dir)
+
+	_, err := config.Load()
+
+	require.ErrorContains(t, err, "WEBHOOK_OPENWRT_OWNER_ID")
+}
+
+// The owner ID is written to every section the provider creates and compared
+// byte for byte on every read; a value encoding/json cannot carry unchanged
+// (invalid UTF-8 becomes U+FFFD) would never match, and the provider would
+// add the same sections on every sync.
+func TestLoad_OwnerIDCharset(t *testing.T) {
+	for value, valid := range map[string]bool{
+		"external-dns":          true,
+		"Cluster-A.prod_01":     true,
+		strings.Repeat("a", 63): true,
+		strings.Repeat("a", 64): false,
+		"owner\xff":             false,
+		"owner\nid":             false,
+		"owner\"id":             false,
+		"owner id":              false,
+		"owner/id":              false,
+		"ü-owner":               false,
+	} {
+		t.Run(value, func(t *testing.T) {
+			setRequired(t)
+			t.Setenv("WEBHOOK_OPENWRT_OWNER_ID", value)
+
+			cfg, err := config.Load()
+
+			if valid {
+				require.NoError(t, err)
+				assert.Equal(t, value, cfg.OpenWrt.OwnerID)
+
+				return
+			}
+
+			require.ErrorContains(t, err, "WEBHOOK_OPENWRT_OWNER_ID")
+		})
+	}
 }

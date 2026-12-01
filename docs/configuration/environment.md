@@ -8,7 +8,7 @@
 | `WEBHOOK_OPENWRT_USERNAME` | rpcd login name | required |
 | `WEBHOOK_OPENWRT_PASSWORD` | rpcd login password | required |
 | `WEBHOOK_OPENWRT_SKIP_TLS_VERIFY` | Skip TLS certificate verification | `false` |
-| `WEBHOOK_OPENWRT_OWNER_ID` | Value of the `external_dns` option on managed sections | `external-dns` |
+| `WEBHOOK_OPENWRT_OWNER_ID` | Value of the `external_dns` option on managed sections: 1 to 63 ASCII letters, digits, `.`, `_` or `-` | `external-dns` |
 
 ### Owner ID
 
