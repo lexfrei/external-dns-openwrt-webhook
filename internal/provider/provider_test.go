@@ -30,6 +30,7 @@ const (
 	keyName    = "name"
 	keyOwner   = "external_dns"
 	callApply  = "uci.apply"
+	configDHCP = "dhcp"
 
 	appName   = "app.example.com"
 	aliasName = "alias.example.com"
@@ -133,7 +134,7 @@ func (f *fakeUCI) Call(_ context.Context, object, method string, args, out any) 
 		return errors.Errorf("unexpected call %s", name)
 	}
 
-	if req.Config != "dhcp" && name != callApply {
+	if req.Config != configDHCP && name != callApply {
 		return errors.Errorf("%s called with config %q", name, req.Config)
 	}
 

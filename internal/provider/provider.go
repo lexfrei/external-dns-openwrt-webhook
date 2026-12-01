@@ -19,6 +19,12 @@ import (
 	"sigs.k8s.io/external-dns/plan"
 )
 
+// The rpcd contract: the provider calls the uci methods get, add, delete,
+// apply with rollback false, and revert, always on the dhcp config, and treats
+// ubus.ErrNoData from apply and revert as "nothing was staged".
+// hack/rpcd-acl.json grants exactly these calls;
+// TestRPCDContract_ACLGrantsExactlyTheCallsMade pins both, and the e2e test
+// checks the statuses against a real rpcd.
 const (
 	uciObject  = "uci"
 	uciConfig  = "dhcp"

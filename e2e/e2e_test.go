@@ -131,6 +131,11 @@ func TestProviderAgainstRouter(t *testing.T) {
 	assert.NotContains(t, router(t, "uci show dhcp"), "external_dns")
 	assert.Empty(t, router(t, "uci changes"))
 
+	// With nothing staged, rpcd answers apply with "no data"; the provider
+	// relies on that to tell an empty batch from a failed one.
+	err = client.Call(ctx, "uci", "apply", map[string]any{"rollback": false}, nil)
+	require.ErrorIs(t, err, ubus.ErrNoData)
+
 	// The ACL must allow dropping a staged batch, or a failed apply would leak it into the next one.
 	err = client.Call(ctx, "uci", "revert", map[string]any{argConfig: "dhcp"}, nil)
 	if err != nil {
