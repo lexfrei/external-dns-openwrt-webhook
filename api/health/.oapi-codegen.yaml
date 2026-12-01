@@ -1,0 +1,6 @@
+package: health
+output: api/health/generated.go
+generate:
+  std-http-server: true
+  models: true
+  embedded-spec: true
