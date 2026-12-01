@@ -1,0 +1,29 @@
+# Prerequisites
+
+## Router
+
+- OpenWrt 24.10 or 25.12. Other versions may work but are not tested.
+- The packages `dnsmasq` (or `dnsmasq-full`), `rpcd`, `uhttpd` and `uhttpd-mod-ubus`. An image with LuCI has all of them. Check with:
+
+    ```sh
+    ubus list | grep -E '^(uci|session)$'
+    uci get uhttpd.main.ubus_prefix
+    ```
+
+    The first command must print `session` and `uci`, the second `/ubus`.
+
+- dnsmasq as the DNS server for your clients. The webhook manages the default dnsmasq instance only.
+- An rpcd login for the webhook, see [Router Setup](../configuration/openwrt.md).
+
+## Network
+
+The webhook pod must reach the router's web port (443 or 80). Nothing else is needed: the webhook never accepts connections from the router.
+
+## Kubernetes
+
+- A cluster with [Helm](https://helm.sh).
+- external-dns deployed from the [official chart](https://github.com/kubernetes-sigs/external-dns/tree/master/charts/external-dns). The webhook is built against external-dns v0.21.0.
+
+## What you cannot do
+
+Check [DNS Record Types](../reference/dns-records.md) before you start: TXT, SRV and MX records, wildcard names and TTLs are not supported.

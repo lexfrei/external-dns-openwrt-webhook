@@ -1,0 +1,67 @@
+# Security
+
+## What the webhook can do on the router
+
+The webhook holds an rpcd login whose ACL allows `uci get`, `add`, `delete`, `apply` and `revert` on the `dhcp` config and nothing else. It cannot read or change other configs, run commands or read files.
+
+That is still a lot. rpcd grants access per config file, not per section, and `dhcp` contains every dnsmasq and DHCP setting: upstream servers, static leases, and options that make dnsmasq run a script. Someone who has the password can redirect DNS for the whole network and, through those options, run code on the router.
+
+**Treat the password like a root password.**
+
+- Keep it in a Kubernetes secret and reference it with `secretKeyRef`.
+- Use it for nothing else.
+- Limit who can read secrets in the namespace and who can exec into the pod.
+
+## Transport
+
+The password is sent to the router at every login, and the session ID with every call.
+
+- Use an `https://` URL.
+- Leave certificate verification on (`WEBHOOK_OPENWRT_SKIP_TLS_VERIFY=false`, the default) when you can give the router a verifiable certificate, see [TLS](../configuration/openwrt.md#tls). With verification off, an attacker between the cluster and the router can read the password.
+
+## The webhook API
+
+The API on port 8888 has no authentication: whoever can reach it can create and delete the records this instance owns. By default it listens on `localhost`, reachable only from containers of the same pod. Leave `WEBHOOK_SERVER_HOST` alone.
+
+The health server on port 8080 exposes only probes and metrics.
+
+## What a compromised cluster cannot do
+
+Whoever controls external-dns or the Kubernetes resources it watches can create records in the allowed domains and delete records this instance created. They cannot change records made by hand on the router or by an instance with another owner ID: the webhook never returns those and never deletes a section without its own marker. Use `domainFilters` to limit which names can be published.
+
+## Network policy
+
+The pod needs egress to the Kubernetes API (for external-dns) and to the router's web port, and ingress to port 8080 for probes and metrics.
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: external-dns-openwrt
+  namespace: external-dns-openwrt
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: external-dns
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 192.0.2.1/32
+      ports:
+        - protocol: TCP
+          port: 443
+```
+
+Add your cluster's rules for the Kubernetes API and DNS; they depend on the network plugin.
+
+## Container
+
+- Built `FROM scratch`: the image holds the binary and CA certificates.
+- Runs as `nobody` (65534).
+- Release images are signed with cosign (keyless).
+
+## Reporting
+
+Report vulnerabilities by email to <f@lex.la>, not in public issues. See [SECURITY.md](https://github.com/lexfrei/external-dns-openwrt-webhook/blob/master/SECURITY.md).

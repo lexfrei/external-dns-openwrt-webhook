@@ -1,0 +1,79 @@
+# Webhook API
+
+The webhook implements the [external-dns webhook provider API](https://kubernetes-sigs.github.io/external-dns/latest/docs/tutorials/webhook-provider/). You only need this page for debugging or development.
+
+## Webhook server
+
+Listens on `localhost:8888`. Requests and responses use the media type `application/external.dns.webhook+json;version=1`. There is no authentication.
+
+| Method and path | Purpose | Success | Errors |
+| --- | --- | --- | --- |
+| `GET /` | Negotiation: returns the domain filter | 200 | |
+| `GET /records` | Records owned by this instance | 200 | 500 |
+| `POST /records` | Apply a batch of changes | 204 | 400, 413, 500 |
+| `POST /adjustendpoints` | Filter and normalize desired records | 200 | 400, 413, 500 |
+
+### `GET /`
+
+```json
+{
+  "include": ["example.com"],
+  "exclude": ["internal.example.com"]
+}
+```
+
+### `GET /records`
+
+```json
+[
+  {
+    "dnsName": "app.example.com",
+    "recordType": "A",
+    "targets": ["192.0.2.10", "192.0.2.11"]
+  },
+  {
+    "dnsName": "alias.example.com",
+    "recordType": "CNAME",
+    "targets": ["app.example.com"]
+  }
+]
+```
+
+Targets with the same name and type are returned as one record. Records never have a TTL.
+
+### `POST /records`
+
+```json
+{
+  "create": [
+    { "dnsName": "new.example.com", "recordType": "A", "targets": ["192.0.2.20"] }
+  ],
+  "updateOld": [
+    { "dnsName": "app.example.com", "recordType": "A", "targets": ["192.0.2.10"] }
+  ],
+  "updateNew": [
+    { "dnsName": "app.example.com", "recordType": "A", "targets": ["192.0.2.30"] }
+  ],
+  "delete": [
+    { "dnsName": "old.example.com", "recordType": "AAAA", "targets": ["2001:db8::10"] }
+  ]
+}
+```
+
+The whole batch is applied or nothing is. A batch that contains an unsupported record is rejected with 500 before anything is staged. The body is limited to 5 MB; a larger one gets 413.
+
+external-dns retries on 5xx and does not retry on 4xx.
+
+### `POST /adjustendpoints`
+
+Takes a list of records in the same format as `GET /records` returns and returns the ones the router can serve, with TTLs removed. Records of other types, wildcard names and CNAMEs with more than one target are dropped.
+
+## Health server
+
+Listens on `0.0.0.0:8080`.
+
+| Path | Purpose |
+| --- | --- |
+| `/healthz` | Liveness, always 200 |
+| `/readyz` | Readiness, 200 when the router can be read, otherwise 503 |
+| `/metrics` | Prometheus metrics, see [Monitoring](../guides/monitoring.md) |
