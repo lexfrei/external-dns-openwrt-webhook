@@ -38,8 +38,11 @@ const (
 func router(t *testing.T, script string) string {
 	t.Helper()
 
+	// Cleanups restore the router after t.Context is cancelled.
+	ctx := context.WithoutCancel(t.Context())
+
 	//nolint:gosec // the container name comes from the test harness
-	out, err := exec.CommandContext(t.Context(), "docker", "exec", os.Getenv("OPENWRT_E2E_CONTAINER"), "sh", "-c", script).CombinedOutput()
+	out, err := exec.CommandContext(ctx, "docker", "exec", os.Getenv("OPENWRT_E2E_CONTAINER"), "sh", "-c", script).CombinedOutput()
 	require.NoError(t, err, string(out))
 
 	return string(out)
@@ -237,7 +240,7 @@ func TestInjectedNamesNeverReachTheRouter(t *testing.T) {
 		require.True(t, filter.Match(endp.DNSName), "%q", endp.DNSName)
 	}
 
-	adjusted, err := prov.AdjustEndpoints(injected)
+	adjusted, err := prov.AdjustEndpoints(t.Context(), injected)
 	require.NoError(t, err)
 	assert.Empty(t, adjusted)
 
@@ -248,4 +251,68 @@ func TestInjectedNamesNeverReachTheRouter(t *testing.T) {
 	assert.NotContains(t, router(t, "uci show dhcp"), "203.0.113.1")
 	assert.NotContains(t, router(t, "cat /var/etc/dnsmasq.conf.*"), "203.0.113.1")
 	assert.Empty(t, stagedDeltas(t))
+}
+
+// dnsmasqStarts restarts dnsmasq, as a reboot or the next config change
+// would, and reports whether it comes up and answers.
+func dnsmasqStarts(t *testing.T) string {
+	t.Helper()
+
+	return router(t, `/etc/init.d/dnsmasq restart >/dev/null 2>&1
+for _ in $(seq 10); do
+	if pidof dnsmasq >/dev/null && nslookup localhost 127.0.0.1 >/dev/null 2>&1; then echo serving; exit 0; fi
+	sleep 1
+done
+echo down; logread | grep dnsmasq | tail -n 3`)
+}
+
+// dnsmasq refuses to start with a CNAME loop or a second cname section for
+// an alias, and the network loses DNS and DHCP. Each case is a CNAME the
+// provider is asked for next to a section made by hand on the router.
+//
+//nolint:paralleltest // one scenario against one shared router
+func TestDnsmasqSurvivesRefusedCNAMEs(t *testing.T) {
+	prov := newProvider(connect(t))
+	other := "other.e2e.example.com"
+
+	for _, vector := range []struct {
+		name     string
+		handMade [][2]string
+		create   *endpoint.Endpoint
+	}{
+		{"CNAME to itself", nil, ep(aliasName, endpoint.RecordTypeCNAME, aliasName)},
+		{"loop through a hand-made section", [][2]string{{other, aliasName}}, ep(aliasName, endpoint.RecordTypeCNAME, other)},
+		{"alias of a hand-made section", [][2]string{{aliasName, appName}}, ep(aliasName, endpoint.RecordTypeCNAME, other)},
+		{"alias listed second in a hand-made section", [][2]string{{"x.e2e.example.com," + aliasName, appName}}, ep(aliasName, endpoint.RecordTypeCNAME, other)},
+	} {
+		t.Run(vector.name, func(t *testing.T) {
+			t.Cleanup(func() {
+				router(t, "while uci -q delete dhcp.@cname[0]; do :; done; uci commit dhcp")
+				assert.Equal(t, "serving\n", dnsmasqStarts(t))
+			})
+
+			addCNAME := func(alias, target string) {
+				router(t, "uci add dhcp cname >/dev/null && uci set dhcp.@cname[-1].cname="+alias+
+					" && uci set dhcp.@cname[-1].target="+target+" && uci commit dhcp")
+			}
+
+			for _, section := range vector.handMade {
+				addCNAME(section[0], section[1])
+			}
+
+			adjusted, err := prov.AdjustEndpoints(t.Context(), []*endpoint.Endpoint{vector.create})
+			require.NoError(t, err)
+			assert.Len(t, adjusted, 1, "AdjustEndpoints decides from the endpoint alone")
+
+			err = prov.ApplyChanges(t.Context(), &plan.Changes{Create: []*endpoint.Endpoint{vector.create}})
+			require.ErrorContains(t, err, vector.create.DNSName)
+
+			assert.Equal(t, "serving\n", dnsmasqStarts(t))
+
+			// The negative control: the same CNAME written by hand stops
+			// dnsmasq, so "serving" above was a real observation.
+			addCNAME(vector.create.DNSName, vector.create.Targets[0])
+			assert.Contains(t, dnsmasqStarts(t), "down")
+		})
+	}
 }

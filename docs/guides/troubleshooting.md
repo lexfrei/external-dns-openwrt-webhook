@@ -31,6 +31,7 @@ Test the login by hand with the `curl` command from [Router Setup](../configurat
 | `failed to apply dhcp config` with `ubus status 6` | The ACL lacks `apply`. |
 | `failed to revert staged uci changes` | The ACL lacks `revert`. The failed batch's changes stay staged in its own session; later batches use new sessions and do not commit them. |
 | `unsupported record` | external-dns asked for a record the router cannot serve. See below. |
+| `refusing CNAME ...: another cname section has the same alias` or `...: the CNAME chain leads back to its alias` | The CNAME would stop dnsmasq from starting. A `cname` section on the router, possibly made by hand, already uses the alias or completes a loop. Remove one of the two. |
 
 A failed batch changes nothing on the router. external-dns retries it on the next sync.
 

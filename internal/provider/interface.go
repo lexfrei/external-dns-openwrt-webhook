@@ -15,5 +15,5 @@ type DNSProvider interface {
 	ApplyChanges(ctx context.Context, changes *plan.Changes) error
 
 	// AdjustEndpoints allows the provider to modify endpoints before they are applied.
-	AdjustEndpoints(endpoints []*endpoint.Endpoint) ([]*endpoint.Endpoint, error)
+	AdjustEndpoints(ctx context.Context, endpoints []*endpoint.Endpoint) ([]*endpoint.Endpoint, error)
 }

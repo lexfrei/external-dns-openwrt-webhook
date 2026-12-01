@@ -36,7 +36,7 @@ func syncOnce(t *testing.T, prov *provider.Provider, desired []*endpoint.Endpoin
 	current, err := prov.Records(t.Context())
 	require.NoError(t, err)
 
-	adjusted, err := prov.AdjustEndpoints(desired)
+	adjusted, err := prov.AdjustEndpoints(t.Context(), desired)
 	require.NoError(t, err)
 
 	changes := calculate(current, adjusted)
@@ -158,7 +158,7 @@ func TestWrittenRecordsReadBack(t *testing.T) {
 		fake := newFakeUCI()
 		prov := newProvider(fake)
 
-		adjusted, err := prov.AdjustEndpoints([]*endpoint.Endpoint{endp.DeepCopy()})
+		adjusted, err := prov.AdjustEndpoints(t.Context(), []*endpoint.Endpoint{endp.DeepCopy()})
 		require.NoError(t, err)
 
 		err = prov.ApplyChanges(t.Context(), &plan.Changes{Create: []*endpoint.Endpoint{endp.DeepCopy()}})

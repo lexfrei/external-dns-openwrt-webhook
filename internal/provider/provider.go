@@ -33,6 +33,10 @@ const (
 	typeDomain = "domain"
 	typeCNAME  = "cname"
 
+	// Options of a cname section; the alias option shares the type's name.
+	optionCNAME  = typeCNAME
+	optionTarget = "target"
+
 	// ownerOption carries the ownership contract. A section is the provider's
 	// when this option equals the owner ID and parseSection accepts it; the
 	// provider reads and deletes only such sections and writes the option
@@ -81,10 +85,12 @@ func (p *Provider) Records(ctx context.Context) ([]*endpoint.Endpoint, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	records, err := p.owned(ctx, p.client)
+	sections, err := p.read(ctx, p.client)
 	if err != nil {
 		return nil, err
 	}
+
+	records := p.owned(sections)
 
 	var endpoints []*endpoint.Endpoint
 
@@ -141,11 +147,11 @@ func parseSection(options map[string]any) (record, bool) {
 
 		return record{name: str("name"), recordType: recordType, target: str("ip")}, true
 	case typeCNAME:
-		if str("cname") == "" || str("target") == "" {
+		if str(optionCNAME) == "" || str(optionTarget) == "" {
 			return record{}, false
 		}
 
-		return record{name: str("cname"), recordType: endpoint.RecordTypeCNAME, target: str("target")}, true
+		return record{name: str(optionCNAME), recordType: endpoint.RecordTypeCNAME, target: str(optionTarget)}, true
 	default:
 		return record{}, false
 	}
@@ -209,7 +215,7 @@ func sectionsToCreate(endpoints []*endpoint.Endpoint, ownerID string) ([]newSect
 		for _, target := range endp.Targets {
 			if endp.RecordType == endpoint.RecordTypeCNAME {
 				sections = append(sections, newSection{typeCNAME, map[string]string{
-					"cname": normalize(endp.DNSName), "target": normalize(target), ownerOption: ownerID,
+					optionCNAME: normalize(endp.DNSName), optionTarget: normalize(target), ownerOption: ownerID,
 				}})
 
 				continue
@@ -227,8 +233,9 @@ func sectionsToCreate(endpoints []*endpoint.Endpoint, ownerID string) ([]newSect
 // supported reports whether dnsmasq can serve the endpoint from a domain or
 // cname section: a hostname, no set identifier (dnsmasq has no routing
 // policies, and Records could not return one), one target per alias, and
-// addresses of the record's family, so that parseSection reads back the record that was
-// written.
+// addresses of the record's family, so that parseSection reads back the
+// record that was written. What a CNAME may not do next to other sections is
+// checked in cname.go.
 func supported(endp *endpoint.Endpoint) bool {
 	if !isHostname(endp.DNSName) || len(endp.Targets) == 0 || endp.SetIdentifier != "" {
 		return false
@@ -291,12 +298,12 @@ func normalize(name string) string {
 // external-dns compares these with what Records returns, so a value Records
 // cannot return would make it plan the same update on every sync.
 // TestSyncConverges pins this.
-func (p *Provider) AdjustEndpoints(endpoints []*endpoint.Endpoint) ([]*endpoint.Endpoint, error) {
+func (p *Provider) AdjustEndpoints(ctx context.Context, endpoints []*endpoint.Endpoint) ([]*endpoint.Endpoint, error) {
 	adjusted := make([]*endpoint.Endpoint, 0, len(endpoints))
 
 	for _, endp := range endpoints {
 		if !supported(endp) || !p.filter.Match(endp.DNSName) {
-			slog.Warn("skipping record the router cannot serve or the domain filter excludes",
+			slog.WarnContext(ctx, "skipping record the router cannot serve or the domain filter excludes",
 				"name", endp.DNSName, "type", endp.RecordType, "targets", len(endp.Targets))
 
 			continue
@@ -315,9 +322,8 @@ func (p *Provider) AdjustEndpoints(endpoints []*endpoint.Endpoint) ([]*endpoint.
 	return adjusted, nil
 }
 
-// owned reads the dhcp config and returns the provider's sections sorted by
-// name, type and target, so that equal name and type are adjacent.
-func (p *Provider) owned(ctx context.Context, caller ubus.Caller) ([]record, error) {
+// read returns every section of the dhcp config by section ID.
+func (p *Provider) read(ctx context.Context, caller ubus.Caller) (map[string]map[string]any, error) {
 	var reply struct {
 		Values map[string]map[string]any `json:"values"`
 	}
@@ -327,14 +333,25 @@ func (p *Provider) owned(ctx context.Context, caller ubus.Caller) ([]record, err
 		return nil, errors.Wrap(err, "failed to read dhcp config")
 	}
 
+	return reply.Values, nil
+}
+
+// ownedRecord returns the record of a section the provider owns.
+func (p *Provider) ownedRecord(options map[string]any) (record, bool) {
+	if options[ownerOption] != p.ownerID {
+		return record{}, false
+	}
+
+	return parseSection(options)
+}
+
+// owned returns the provider's sections sorted by name, type and target, so
+// that equal name and type are adjacent.
+func (p *Provider) owned(sections map[string]map[string]any) []record {
 	var records []record
 
-	for sectionID, options := range reply.Values {
-		if options[ownerOption] != p.ownerID {
-			continue
-		}
-
-		rec, ok := parseSection(options)
+	for sectionID, options := range sections {
+		rec, ok := p.ownedRecord(options)
 		if !ok {
 			continue
 		}
@@ -351,7 +368,7 @@ func (p *Provider) owned(ctx context.Context, caller ubus.Caller) ([]record, err
 		)
 	})
 
-	return records, nil
+	return records
 }
 
 // revert drops what the failed batch staged. The request context may already
@@ -376,20 +393,25 @@ func (p *Provider) stageAndApply(ctx context.Context, session ubus.Caller, toDel
 		return err
 	}
 
-	existing, err := p.owned(ctx, session)
+	current, err := p.read(ctx, session)
+	if err != nil {
+		return err
+	}
+
+	deleted := slices.DeleteFunc(p.owned(current), func(rec record) bool {
+		return !slices.ContainsFunc(toDelete, func(endp *endpoint.Endpoint) bool {
+			return normalize(endp.DNSName) == rec.name && endp.RecordType == rec.recordType
+		})
+	})
+
+	err = checkCNAMEs(current, deleted, toCreate)
 	if err != nil {
 		return err
 	}
 
 	staged := 0
 
-	for _, rec := range existing {
-		if !slices.ContainsFunc(toDelete, func(endp *endpoint.Endpoint) bool {
-			return normalize(endp.DNSName) == rec.name && endp.RecordType == rec.recordType
-		}) {
-			continue
-		}
-
+	for _, rec := range deleted {
 		// ErrNotFound: someone else removed the section after it was read.
 		err = session.Call(ctx, uciObject, "delete", map[string]any{argConfig: uciConfig, "section": rec.section}, nil)
 		if errors.Is(err, ubus.ErrNotFound) {

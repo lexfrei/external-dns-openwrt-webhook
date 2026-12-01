@@ -43,7 +43,7 @@ func TestAdjustEndpoints_DropsNamesThatAreNotHostnames(t *testing.T) {
 	t.Parallel()
 
 	for _, endp := range injectedEndpoints() {
-		adjusted, err := newProvider(newFakeUCI()).AdjustEndpoints([]*endpoint.Endpoint{endp})
+		adjusted, err := newProvider(newFakeUCI()).AdjustEndpoints(t.Context(), []*endpoint.Endpoint{endp})
 
 		require.NoError(t, err)
 		assert.Empty(t, adjusted, "%q -> %q", endp.DNSName, endp.Targets)
@@ -76,7 +76,7 @@ func TestAdjustEndpoints_KeepsHostnamesExternalDNSProduces(t *testing.T) {
 		ep(strings.Repeat("a", 63)+".example.com", endpoint.RecordTypeA, ipv4One),
 	}
 
-	adjusted, err := newProvider(newFakeUCI()).AdjustEndpoints(endpoints)
+	adjusted, err := newProvider(newFakeUCI()).AdjustEndpoints(t.Context(), endpoints)
 
 	require.NoError(t, err)
 	assert.Len(t, adjusted, len(endpoints))

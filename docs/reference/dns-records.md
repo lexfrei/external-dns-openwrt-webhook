@@ -37,6 +37,7 @@ dnsmasq limits what a CNAME can do:
 
 - The target must be a name dnsmasq serves itself: another record on the router, a hosts entry or a DHCP lease. A CNAME to a name that only an upstream server knows does not resolve.
 - A CNAME has exactly one target.
+- dnsmasq does not start, and the network loses DNS and DHCP, when the `cname` sections form a loop (a CNAME to itself included) or two of them have the same alias, comparing names without regard to case. The webhook refuses a CNAME that would cause either, counting every `cname` section in `dhcp`, hand-made ones included, and reading a hand-made section with several aliases or a TTL (`option cname 'a.example.com,b.example.com'`, `option target 'app.example.com,300'`) the way dnsmasq does. An alias that is also a `domain` or host name and a target that does not exist are accepted by dnsmasq.
 - Creating, changing or deleting a CNAME restarts dnsmasq, which interrupts DNS and DHCP for a moment. Leases survive the restart.
 
 ## Not supported

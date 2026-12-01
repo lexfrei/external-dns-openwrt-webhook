@@ -28,6 +28,7 @@ const (
 	keyType     = ".type"
 	keyIP       = "ip"
 	keyName     = "name"
+	keyTarget   = "target"
 	keyOwner    = "external_dns"
 	callApply   = "uci.apply"
 	configDHCP  = "dhcp"
@@ -119,7 +120,7 @@ func domain(name, ip, marker string) section {
 }
 
 func cname(alias, target, marker string) section {
-	return section{keyType: typeCNAME, "cname": alias, "target": target, keyOwner: marker}
+	return section{keyType: typeCNAME, typeCNAME: alias, keyTarget: target, keyOwner: marker}
 }
 
 // Call is the client's own session: a dropped session is replaced by a new
@@ -219,7 +220,7 @@ func (f *fakeUCI) owned(marker any) []string {
 		if sec[keyType] == typeDomain {
 			result = append(result, fmt.Sprintf("domain %v %v", sec[keyName], sec[keyIP]))
 		} else {
-			result = append(result, fmt.Sprintf("cname %v %v", sec["cname"], sec["target"]))
+			result = append(result, fmt.Sprintf("cname %v %v", sec[typeCNAME], sec[keyTarget]))
 		}
 	}
 
@@ -415,7 +416,7 @@ func TestAdjustEndpoints_KeepsOnlyWhatDnsmasqCanServe(t *testing.T) {
 	withTTL := ep(appName, endpoint.RecordTypeA, ipv4One)
 	withTTL.RecordTTL = 300
 
-	adjusted, err := newProvider(newFakeUCI()).AdjustEndpoints([]*endpoint.Endpoint{
+	adjusted, err := newProvider(newFakeUCI()).AdjustEndpoints(t.Context(), []*endpoint.Endpoint{
 		withTTL,
 		ep(appName, endpoint.RecordTypeAAAA, ipv6One),
 		ep(aliasName, endpoint.RecordTypeCNAME, appName),
@@ -439,7 +440,7 @@ func TestAdjustEndpoints_KeepsOnlyWhatDnsmasqCanServe(t *testing.T) {
 func TestAdjustEndpoints_DropsTargetsOfTheWrongFamily(t *testing.T) {
 	t.Parallel()
 
-	adjusted, err := newProvider(newFakeUCI()).AdjustEndpoints([]*endpoint.Endpoint{
+	adjusted, err := newProvider(newFakeUCI()).AdjustEndpoints(t.Context(), []*endpoint.Endpoint{
 		ep(appName, endpoint.RecordTypeA, ipv6One),
 		ep(appName, endpoint.RecordTypeAAAA, ipv4One),
 		ep(appName, endpoint.RecordTypeA, "::ffff:"+ipv4One),
@@ -549,7 +550,7 @@ func TestApplyChanges_RefusesNamesOutsideTheDomainFilter(t *testing.T) {
 	prov := newProvider(fake, "example.org")
 	outside := ep(appName, endpoint.RecordTypeA, ipv4One)
 
-	adjusted, err := prov.AdjustEndpoints([]*endpoint.Endpoint{outside, ep("app.example.org", endpoint.RecordTypeA, ipv4One)})
+	adjusted, err := prov.AdjustEndpoints(t.Context(), []*endpoint.Endpoint{outside, ep("app.example.org", endpoint.RecordTypeA, ipv4One)})
 	require.NoError(t, err)
 	assert.Equal(t, []*endpoint.Endpoint{ep("app.example.org", endpoint.RecordTypeA, ipv4One)}, adjusted)
 

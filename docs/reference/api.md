@@ -66,7 +66,7 @@ external-dns retries on 5xx and does not retry on 4xx.
 
 ### `POST /adjustendpoints`
 
-Takes a list of records in the same format as `GET /records` returns and returns the ones the router can serve, without TTLs, provider-specific properties or a trailing dot on CNAME targets. Records of other types, names that are not host names (including wildcards), names outside the domain filter, records with a set identifier, A or AAAA targets that are not addresses of the record's family and CNAMEs with more than one target are dropped.
+Takes a list of records in the same format as `GET /records` returns and returns the ones the router can serve, without TTLs, provider-specific properties or a trailing dot on CNAME targets. Records of other types, names that are not host names (including wildcards), names outside the domain filter, records with a set identifier, A or AAAA targets that are not addresses of the record's family and CNAMEs with more than one target are dropped. Each endpoint is judged on its own: whether a CNAME conflicts with the router's `cname` sections or with another endpoint is decided when the batch is applied.
 
 ## Health server
 

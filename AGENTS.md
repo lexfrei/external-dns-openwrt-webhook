@@ -19,7 +19,7 @@ A webhook provider for [external-dns](https://github.com/kubernetes-sigs/externa
 | --- | --- |
 | `cmd/webhook/` | Entry point: configuration, servers, graceful shutdown |
 | `internal/ubus/` | ubus JSON-RPC client: login, session renewal, `StatusError` with `ErrNotFound`, `ErrNoData`, `ErrPermissionDenied` |
-| `internal/provider/` | `Records`, `ApplyChanges`, `AdjustEndpoints`; depends only on the one-method `Caller` interface |
+| `internal/provider/` | `Records`, `ApplyChanges`, `AdjustEndpoints`; depends only on the `Router` interface (`Call` plus `Session` for a batch) |
 | `internal/webhookserver/` | external-dns webhook API, `localhost:8888` by default |
 | `internal/healthserver/` | `/healthz`, `/readyz`, `/metrics`, `0.0.0.0:8080` by default |
 | `internal/config/` | Viper configuration, every variable prefixed with `WEBHOOK_` |
@@ -50,9 +50,10 @@ go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.5.1 --config 
 
 ## Invariants
 
-- **Ownership.** Every section the provider creates carries `option external_dns '<owner ID>'`. The provider reads, updates and deletes only sections with its own owner ID and never touches anything else in `dhcp`.
+- **Ownership.** Every section the provider creates carries `option external_dns '<owner ID>'`. The provider returns, updates and deletes only sections with its own owner ID and never writes anything else in `dhcp`. It reads the other `cname` sections only to refuse a CNAME that would conflict with them.
 - **One commit per batch.** `ApplyChanges` stages all `uci delete` and `uci add` calls in the rpcd session and commits them with a single `uci apply` (`rollback: false`), so dnsmasq reloads once per batch. On any failure it calls `uci revert`, so a staged delta never leaks into the next batch. Each batch runs in its own rpcd session and never logs in again inside it: losing the session mid-batch is an error, not a retry.
-- **Record types.** Only A, AAAA (one `domain` section per target) and CNAME (one `cname` section, one target) are supported. No TXT or other types, no wildcards, no TTL. `AdjustEndpoints` drops anything else with a warning and zeroes TTLs.
+- **Record types.** Only A, AAAA (one `domain` section per target) and CNAME (one `cname` section, one target) are supported. No TXT or other types, no wildcards, no TTL. Names and CNAME targets are RFC 1123 host names plus `_`; records with a set identifier are not supported. `AdjustEndpoints` drops anything else with a warning and clears TTLs and provider-specific properties.
+- **dnsmasq keeps starting.** The provider never adds a `cname` section that forms a loop or repeats an alias among all `cname` sections in `dhcp`; dnsmasq refuses to start with either.
 - **No TXT registry.** external-dns must run with `registry: noop`; ownership lives on the router.
 - **Minimal ACL.** `hack/rpcd-acl.json` is the minimum the provider needs. `hack/e2e.sh` installs that file and the docs quote it; a change to the calls the provider makes updates all of them in the same pull request.
 - **Error contract.** external-dns retries only on 5xx and 429. Return a 4xx only for a request that can never succeed.
@@ -61,7 +62,7 @@ go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.5.1 --config 
 ## Tests
 
 - New tests go in external `_test` packages.
-- Fake the router at the wire level: an `httptest` server for the ubus client, the `Caller` interface with the in-memory `uci` emulation for the provider. No per-method mocks.
+- Fake the router at the wire level: an `httptest` server for the ubus client, the `Router` interface with the in-memory `uci` emulation for the provider. No per-method mocks.
 - Behaviour the design relies on (records resolve through dnsmasq, foreign sections stay untouched, ACL scope) gets an assertion in `e2e/`, because the unit-test emulation only knows what it was taught.
 
 ## Prose formatting

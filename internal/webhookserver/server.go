@@ -106,7 +106,7 @@ func (s *Server) AdjustRecords(w http.ResponseWriter, r *http.Request, _ webhook
 		return
 	}
 
-	adjusted, err := s.provider.AdjustEndpoints(endpoints)
+	adjusted, err := s.provider.AdjustEndpoints(r.Context(), endpoints)
 	if err != nil {
 		fail(w, r, http.StatusInternalServerError, "failed to adjust endpoints", err)
 

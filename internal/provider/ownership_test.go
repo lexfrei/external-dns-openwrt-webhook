@@ -109,7 +109,7 @@ func TestCreatedSectionsAreOwned(t *testing.T) {
 		ep(appName, endpoint.RecordTypeAAAA, ipv6One),
 	}
 
-	adjusted, err := prov.AdjustEndpoints(created)
+	adjusted, err := prov.AdjustEndpoints(t.Context(), created)
 	require.NoError(t, err)
 	require.NoError(t, prov.ApplyChanges(t.Context(), &plan.Changes{Create: adjusted}))
 

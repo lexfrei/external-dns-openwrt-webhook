@@ -41,7 +41,7 @@ func (f *fakeProvider) ApplyChanges(_ context.Context, changes *plan.Changes) er
 	return f.err
 }
 
-func (f *fakeProvider) AdjustEndpoints(endpoints []*endpoint.Endpoint) ([]*endpoint.Endpoint, error) {
+func (f *fakeProvider) AdjustEndpoints(_ context.Context, endpoints []*endpoint.Endpoint) ([]*endpoint.Endpoint, error) {
 	return endpoints[:1], f.err
 }
 

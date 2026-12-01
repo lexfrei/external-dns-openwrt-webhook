@@ -62,7 +62,7 @@ The end-to-end tests assert that an address change leaves the dnsmasq process ru
 
 ## Adjusting endpoints
 
-Before external-dns computes its plan it lets the provider adjust the desired records. The provider drops the ones the router cannot serve or the domain filter excludes, and clears what the router does not store: TTLs, provider-specific properties and the trailing dot of a CNAME target. Every field external-dns compares then matches what the router reports, so after the first sync the plan is empty. A test runs the external-dns planner in a loop to check this.
+Before external-dns computes its plan it lets the provider adjust the desired records. The provider drops the ones the router cannot serve or the domain filter excludes, and clears what the router does not store: TTLs, provider-specific properties and the trailing dot of a CNAME target. It decides from each endpoint alone. Whether a CNAME would form a loop or repeat an alias, with which dnsmasq does not start, depends on the router's `cname` sections and on what the planner keeps, so `ApplyChanges` decides that inside the batch. Every field external-dns compares then matches what the router reports, so after the first sync the plan is empty. A test runs the external-dns planner in a loop to check this.
 
 ## Health
 
