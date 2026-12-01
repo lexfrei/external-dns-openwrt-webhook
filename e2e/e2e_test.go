@@ -5,12 +5,14 @@
 package e2e_test
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/cockroachdb/errors"
 	"github.com/lexfrei/external-dns-openwrt-webhook/internal/provider"
 	"github.com/lexfrei/external-dns-openwrt-webhook/internal/ubus"
 	"github.com/stretchr/testify/assert"
@@ -28,7 +30,9 @@ const (
 	ipv4Three = "192.0.2.12"
 	ipv6One   = "2001:db8::10"
 
-	argConfig = "config"
+	argConfig  = "config"
+	configDHCP = "dhcp"
+	zone       = "e2e.example.com"
 )
 
 func router(t *testing.T, script string) string {
@@ -69,15 +73,50 @@ func ep(name, recordType string, targets ...string) *endpoint.Endpoint {
 	return &endpoint.Endpoint{DNSName: name, RecordType: recordType, Targets: targets}
 }
 
-//nolint:paralleltest // one scenario against one shared router
-func TestProviderAgainstRouter(t *testing.T) {
+func connect(t *testing.T) *ubus.Client {
+	t.Helper()
+
 	url := os.Getenv("OPENWRT_E2E_URL")
 	if url == "" {
 		t.Skip("OPENWRT_E2E_URL is not set; run hack/e2e.sh")
 	}
 
-	client := ubus.New(url, os.Getenv("OPENWRT_E2E_USERNAME"), os.Getenv("OPENWRT_E2E_PASSWORD"), false)
-	prov := provider.New(client, "e2e", endpoint.NewDomainFilter([]string{"e2e.example.com"}))
+	return ubus.New(url, os.Getenv("OPENWRT_E2E_USERNAME"), os.Getenv("OPENWRT_E2E_PASSWORD"), false)
+}
+
+func newProvider(router provider.Router) *provider.Provider {
+	return provider.New(router, "e2e", endpoint.NewDomainFilter([]string{zone}))
+}
+
+// stagedDeltas returns what rpcd holds staged for dhcp in any session. A
+// root shell's uci cannot see these: rpcd keeps them per session.
+func stagedDeltas(t *testing.T) string {
+	t.Helper()
+
+	return router(t, "cat /var/run/rpcd/uci-*/dhcp 2>/dev/null || true")
+}
+
+// TestStagedDeltasSeesSessionChanges is the positive control for
+// stagedDeltas: an empty result proves nothing unless a staged change shows
+// up in it.
+//
+//nolint:paralleltest // one scenario against one shared router
+func TestStagedDeltasSeesSessionChanges(t *testing.T) {
+	session, err := connect(t).Session(t.Context())
+	require.NoError(t, err)
+
+	values := map[string]string{"name": "staged.e2e.example.com", "ip": ipv4One}
+	require.NoError(t, session.Call(t.Context(), "uci", "add", map[string]any{argConfig: configDHCP, "type": "domain", "values": values}, nil))
+	assert.Contains(t, stagedDeltas(t), "staged.e2e.example.com")
+
+	require.NoError(t, session.Call(t.Context(), "uci", "revert", map[string]any{argConfig: configDHCP}, nil))
+	assert.Empty(t, stagedDeltas(t))
+}
+
+//nolint:paralleltest // one scenario against one shared router
+func TestProviderAgainstRouter(t *testing.T) {
+	client := connect(t)
+	prov := newProvider(client)
 	ctx := t.Context()
 
 	router(t, "uci add dhcp domain && uci set dhcp.@domain[-1].name="+manual+" && uci set dhcp.@domain[-1].ip="+ipv4Three+" && uci commit dhcp && /etc/init.d/dnsmasq reload")
@@ -129,19 +168,84 @@ func TestProviderAgainstRouter(t *testing.T) {
 	assert.Contains(t, router(t, "uci show dhcp"), manual, "a section without the marker must survive")
 	assert.Contains(t, resolve(t, manual), ipv4Three)
 	assert.NotContains(t, router(t, "uci show dhcp"), "external_dns")
-	assert.Empty(t, router(t, "uci changes"))
+	assert.Empty(t, stagedDeltas(t))
 
-	// With nothing staged, rpcd answers apply with "no data"; the provider
-	// relies on that to tell an empty batch from a failed one.
-	err = client.Call(ctx, "uci", "apply", map[string]any{"rollback": false}, nil)
+	// The provider relies on these answers to tell an empty batch from a
+	// failed one and a section someone else removed from an error.
+	session, err := client.Session(ctx)
+	require.NoError(t, err)
+
+	err = session.Call(ctx, "uci", "apply", map[string]any{"rollback": false}, nil)
 	require.ErrorIs(t, err, ubus.ErrNoData)
 
-	// The ACL must allow dropping a staged batch, or a failed apply would leak it into the next one.
-	err = client.Call(ctx, "uci", "revert", map[string]any{argConfig: "dhcp"}, nil)
-	if err != nil {
-		require.ErrorIs(t, err, ubus.ErrNoData)
-	}
+	err = session.Call(ctx, "uci", "delete", map[string]any{argConfig: configDHCP, "section": "missing"}, nil)
+	require.ErrorIs(t, err, ubus.ErrNotFound)
 
 	err = client.Call(ctx, "uci", "get", map[string]any{argConfig: "network"}, nil)
 	require.ErrorIs(t, err, ubus.ErrPermissionDenied, "the login must be confined to the dhcp config")
+}
+
+var errApply = errors.New("apply refused by the test")
+
+// applyFails is a router whose batches fail at the apply, after everything
+// was staged.
+type applyFails struct{ *ubus.Client }
+
+func (a applyFails) Session(ctx context.Context) (ubus.Caller, error) {
+	session, err := a.Client.Session(ctx)
+
+	return refuseApply{session}, errors.Wrap(err, "login failed")
+}
+
+type refuseApply struct{ ubus.Caller }
+
+func (r refuseApply) Call(ctx context.Context, object, method string, args, out any) error {
+	if method == "apply" {
+		return errApply
+	}
+
+	return errors.Wrap(r.Caller.Call(ctx, object, method, args, out), "call failed")
+}
+
+//nolint:paralleltest // one scenario against one shared router
+func TestFailedBatchLeavesNothingStaged(t *testing.T) {
+	prov := newProvider(applyFails{connect(t)})
+
+	err := prov.ApplyChanges(t.Context(), &plan.Changes{Create: []*endpoint.Endpoint{ep(appName, endpoint.RecordTypeA, ipv4One)}})
+
+	require.ErrorIs(t, err, errApply)
+	assert.Empty(t, stagedDeltas(t), "the failed batch left changes staged in its session")
+	assert.NotContains(t, router(t, "uci show dhcp"), appName)
+}
+
+// The dnsmasq init script writes CNAME sections as lines of the dnsmasq
+// config file, so a newline in a name or target would add a directive.
+//
+//nolint:paralleltest // one scenario against one shared router
+func TestInjectedNamesNeverReachTheRouter(t *testing.T) {
+	prov := newProvider(connect(t))
+	injected := []*endpoint.Endpoint{
+		ep(aliasName, endpoint.RecordTypeCNAME, "b.e2e.example.com\nserver=203.0.113.1"),
+		ep("x.e2e.example.com\nserver=203.0.113.1\nevil.e2e.example.com", endpoint.RecordTypeCNAME, appName),
+		ep("x.e2e.example.com\naddress=/#/203.0.113.1\nevil.e2e.example.com", endpoint.RecordTypeA, ipv4One),
+	}
+
+	// Each name must pass the domain filter, or the filter would stop it
+	// before the name check this test is about.
+	filter := endpoint.NewDomainFilter([]string{zone})
+	for _, endp := range injected {
+		require.True(t, filter.Match(endp.DNSName), "%q", endp.DNSName)
+	}
+
+	adjusted, err := prov.AdjustEndpoints(injected)
+	require.NoError(t, err)
+	assert.Empty(t, adjusted)
+
+	for _, endp := range injected {
+		require.Error(t, prov.ApplyChanges(t.Context(), &plan.Changes{Create: []*endpoint.Endpoint{endp}}))
+	}
+
+	assert.NotContains(t, router(t, "uci show dhcp"), "203.0.113.1")
+	assert.NotContains(t, router(t, "cat /var/etc/dnsmasq.conf.*"), "203.0.113.1")
+	assert.Empty(t, stagedDeltas(t))
 }
