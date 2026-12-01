@@ -30,7 +30,7 @@ jobs:
       current: ${{ steps.match.outputs.current }}
     steps:
       - name: Download PR metadata
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: pr-metadata
           path: ${{ runner.temp }}/pr-metadata
@@ -81,7 +81,7 @@ jobs:
       - name: Download SARIF artifact
         id: download
         continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: trivy-sarif
           path: ${{ runner.temp }}/sarif
@@ -90,7 +90,7 @@ jobs:
 
       - name: Upload SARIF to GitHub Security
         if: steps.download.outcome == 'success'
-        uses: github/codeql-action/upload-sarif@24c54180a607b1449ed407dd24f251e4e9147c8d # v4.38.3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: ${{ runner.temp }}/sarif/trivy-fs-results.sarif
           category: trivy-filesystem
@@ -113,7 +113,7 @@ jobs:
       - name: Download image reference
         id: download
         continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: image-ref
           path: ${{ runner.temp }}/image-ref
@@ -139,7 +139,7 @@ jobs:
       # One comment per PR, rewritten on every successful run so it never
       # names an older build's digest; the label follows the comment.
       - name: Comment on PR and set label
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           PR_NUMBER: ${{ needs.pr.outputs.number }}
           IMAGE_REF: ${{ steps.ref.outputs.value }}
