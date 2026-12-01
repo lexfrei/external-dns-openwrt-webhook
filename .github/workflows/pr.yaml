@@ -268,6 +268,24 @@ jobs:
           OPENWRT_VERSION: ${{ matrix.openwrt }}
         run: ./hack/e2e.sh
 
+  # The matrix job names carry the OpenWrt release, which Renovate bumps;
+  # this job gives branch protection one name that does not change.
+  e2e-result:
+    name: E2E
+    needs: e2e
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every e2e leg to pass
+        env:
+          RESULT: ${{ needs.e2e.result }}
+        run: |
+          if [[ "${RESULT}" != "success" ]]; then
+            echo "::error::e2e finished with '${RESULT}'"
+            exit 1
+          fi
+
   # ttl.sh can keep answering reads while starting an upload hangs for hours.
   # Starting an upload is the call that hangs, so that is what this probes;
   # when it fails, images are still built but not pushed.
