@@ -28,10 +28,10 @@ What actually happened.
 ## Environment
 
 - **Webhook Version**: [e.g., v0.1.0]
-- **External-DNS Version**: [e.g., v0.21.0]
+- **External-DNS Version**: [e.g., v0.24.0]
 - **OpenWrt Version**: [e.g., 25.12.6]
 - **dnsmasq Package**: [e.g., dnsmasq-full 2.93]
-- **Kubernetes Version**: [e.g., v1.31.0]
+- **Kubernetes Version**: [e.g., v1.37.3]
 - **Deployment Method**: [Helm/Manual/Other]
 
 ## Logs

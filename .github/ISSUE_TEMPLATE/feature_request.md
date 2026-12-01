@@ -27,6 +27,6 @@ Add any other context, screenshots, or examples about the feature request here.
 ## Environment (if relevant)
 
 - **Webhook Version**: [e.g., v0.1.0]
-- **External-DNS Version**: [e.g., v0.21.0]
+- **External-DNS Version**: [e.g., v0.24.0]
 - **OpenWrt Version**: [e.g., 25.12.6]
 - **Use Case**: [Brief description of your use case]
