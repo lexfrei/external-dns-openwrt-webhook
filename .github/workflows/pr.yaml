@@ -1,62 +1,84 @@
+# Runs untrusted PR code, so the token is read-only and no secret is
+# referenced. Everything that needs write access (SARIF upload, PR comment
+# and label) lives in pr-privileged.yaml, which consumes this run's artifacts.
 name: PR Checks and Build
 
 on:
-  pull_request_target:
-    types: [opened, synchronize]
+  pull_request:
+    types: [opened, synchronize, reopened]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
-permissions:
-  contents: read
-  pull-requests: write
-  security-events: write
-
-env:
-  GOTOOLCHAIN: auto
+permissions: {}
 
 jobs:
-  # Security scanning
+  save-pr-metadata:
+    name: Save PR Metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Save PR number
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: echo "${PR_NUMBER}" > pr-number.txt
+
+      - name: Upload PR metadata
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: pr-metadata
+          path: pr-number.txt
+          retention-days: 1
+
   security:
     name: Security Scan
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - name: Checkout PR code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
 
       - name: Run Trivy vulnerability scanner (filesystem)
-        uses: aquasecurity/trivy-action@d2a0b60797ff03db6132bd4e2b293f9b37081297 # master
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          scan-type: 'fs'
-          scan-ref: '.'
-          format: 'sarif'
-          output: 'trivy-fs-results.sarif'
-          severity: 'CRITICAL,HIGH,MEDIUM'
+          scan-type: fs
+          scan-ref: .
+          format: sarif
+          output: trivy-fs-results.sarif
+          severity: CRITICAL,HIGH,MEDIUM
 
-      - name: Upload Trivy filesystem results to GitHub Security
-        uses: github/codeql-action/upload-sarif@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd # v4
+      - name: Upload Trivy SARIF as artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          sarif_file: 'trivy-fs-results.sarif'
-          category: 'trivy-filesystem'
+          name: trivy-sarif
+          path: trivy-fs-results.sarif
+          retention-days: 1
 
-  # Fast checks: linting and tests
   lint:
     name: Lint
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
       - name: Checkout PR code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
           cache: true
+
+      - name: Verify go.mod and go.sum are tidy
+        run: go mod tidy -diff
 
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
@@ -70,17 +92,79 @@ jobs:
         with:
           globs: '**/*.md'
 
-  test:
-    name: Test
+  lint-workflows:
+    name: Lint Workflows
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
       - name: Checkout PR code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # shellcheck goes into /usr/local/bin, ahead of the runner's own copy,
+      # so actionlint uses the pinned one for inline run blocks too.
+      - name: Install shellcheck and actionlint
+        run: |
+          set -euo pipefail
+
+          # renovate: datasource=github-releases depName=rhysd/actionlint
+          ACTIONLINT_VERSION="v1.7.12"
+          go install "github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION}"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+          # The shellcheck releases carry no checksum or signature, so the binary
+          # comes out of the upstream image, pinned by digest.
+          # renovate: datasource=docker depName=koalaman/shellcheck
+          SHELLCHECK_IMAGE="koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d"
+          docker create --name shellcheck-tmp "${SHELLCHECK_IMAGE}"
+          sudo docker cp shellcheck-tmp:/bin/shellcheck /usr/local/bin/shellcheck
+          docker rm shellcheck-tmp
+
+          shellcheck --version
+          "$(go env GOPATH)/bin/actionlint" --version
+
+      - name: Run shellcheck (hack scripts)
+        run: shellcheck hack/*.sh
+
+      - name: Run actionlint (workflows)
+        run: actionlint -color
+
+      - name: Every workflow job carries a timeout
+        run: |
+          set -euo pipefail
+          missing=0
+          for f in .github/workflows/*.y*ml; do
+            jobs="$(yq '.jobs | to_entries[] | select(.value.uses == null and .value["timeout-minutes"] == null) | .key' "${f}")"
+            for job in ${jobs}; do
+              echo "::error file=${f}::job '${job}' has no timeout-minutes"
+              missing=1
+            done
+          done
+          exit "${missing}"
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout PR code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
           cache: true
@@ -88,8 +172,9 @@ jobs:
       - name: Run tests
         run: go test -v -race -coverprofile=coverage.out -covermode=atomic ./...
 
+      # Tokenless on purpose: this job runs PR code and gets no secrets.
       - name: Upload coverage
-        uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
         with:
           files: ./coverage.out
           flags: unittests
@@ -98,6 +183,9 @@ jobs:
   e2e:
     name: E2E (OpenWrt ${{ matrix.openwrt }})
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -108,10 +196,10 @@ jobs:
       - name: Checkout PR code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
           cache: true
@@ -121,11 +209,43 @@ jobs:
           OPENWRT_VERSION: ${{ matrix.openwrt }}
         run: ./hack/e2e.sh
 
-  # Build containers only after lint, test and security succeed
+  # ttl.sh can keep answering reads while starting an upload hangs for hours.
+  # Starting an upload is the call that hangs, so that is what this probes;
+  # when it fails, images are still built but not pushed.
+  registry-probe:
+    name: Probe ttl.sh
+    needs: [security, lint, lint-workflows, test, e2e]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      publish: ${{ steps.probe.outputs.publish }}
+    steps:
+      - name: Probe upload initiation
+        id: probe
+        run: |
+          set -euo pipefail
+          url="https://ttl.sh/v2/external-dns-openwrt-probe/blobs/uploads/"
+          code=""
+          for attempt in 1 2; do
+            code="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+              --max-time 15 --request POST "${url}" || true)"
+            [[ "${code}" == "202" ]] && break
+            [[ "${attempt}" -lt 2 ]] && sleep 5
+          done
+          if [[ "${code}" == "202" ]]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::ttl.sh is not accepting uploads (POST ${url} answered '${code:-nothing}'); the image is built but not published"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build-and-push:
     name: Build and Push (${{ matrix.arch }})
-    needs: [security, lint, test, e2e]
+    needs: [security, lint, lint-workflows, test, e2e, registry-probe]
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -136,158 +256,170 @@ jobs:
           - platform: linux/arm64
             arch: arm64
             runner: ubuntu-24.04-arm
+    env:
+      IMAGE: ttl.sh/external-dns-openwrt
     steps:
       - name: Checkout PR code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
-      - name: Build and Push to ttl.sh by digest
-        id: build
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7
+      # Built whether or not ttl.sh takes uploads, so the Containerfile is
+      # checked either way. The push steps rebuild from this builder's cache.
+      # ignore-error: the GHA cache answers "failed to reserve cache" when
+      # several PRs export the same scope at once; the cache must not gate a
+      # merge.
+      - name: Build
+        timeout-minutes: 30
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: ./Containerfile
           platforms: ${{ matrix.platform }}
-          outputs: type=image,name=ttl.sh/external-dns-openwrt,push-by-digest=true,name-canonical=true,push=true
+          outputs: type=cacheonly
           cache-from: type=gha,scope=build-${{ matrix.arch }}
-          # ignore-error keeps a cache-export failure from failing the build.
-          # The GitHub Actions cache backend answers "failed to reserve cache"
-          # when several builds push the same scope at once, which is exactly
-          # what a batch of dependency PRs does, and every one of them then went
-          # red on an image that had already been built and pushed. The cache is
-          # an optimisation; it must not be able to gate the merge.
           cache-to: type=gha,scope=build-${{ matrix.arch }},mode=max,ignore-error=true
           build-args: |
             VERSION=pr-${{ github.event.pull_request.number }}
             REVISION=${{ github.event.pull_request.head.sha }}
 
+      # ttl.sh intermittently drops blob writes after a clean build, so one
+      # failed push is tolerated and retried.
+      - name: Push to ttl.sh by digest
+        id: push
+        if: needs.registry-probe.outputs.publish == 'true'
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: ./Containerfile
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=build-${{ matrix.arch }}
+          build-args: |
+            VERSION=pr-${{ github.event.pull_request.number }}
+            REVISION=${{ github.event.pull_request.head.sha }}
+
+      - name: Push to ttl.sh by digest (retry)
+        id: push-retry
+        if: needs.registry-probe.outputs.publish == 'true' && steps.push.outcome == 'failure'
+        timeout-minutes: 10
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: ./Containerfile
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=build-${{ matrix.arch }}
+          build-args: |
+            VERSION=pr-${{ github.event.pull_request.number }}
+            REVISION=${{ github.event.pull_request.head.sha }}
+
       - name: Export digest
+        if: needs.registry-probe.outputs.publish == 'true'
+        env:
+          DIGEST: ${{ steps.push.outcome == 'success' && steps.push.outputs.digest || steps.push-retry.outputs.digest }}
         run: |
+          set -euo pipefail
+          [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest from the push"; exit 1; }
           mkdir -p /tmp/digests
-          digest="${{ steps.build.outputs.digest }}"
-          touch "/tmp/digests/${digest#sha256:}"
+          touch "/tmp/digests/${DIGEST#sha256:}"
 
       - name: Upload digest
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        if: needs.registry-probe.outputs.publish == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: digests-${{ matrix.arch }}
           path: /tmp/digests/*
           if-no-files-found: error
           retention-days: 1
 
-  # Merge multi-arch manifests
   merge-manifests:
     name: Merge Manifests
+    needs: [registry-probe, build-and-push]
+    if: needs.registry-probe.outputs.publish == 'true'
     runs-on: ubuntu-latest
-    needs: build-and-push
+    timeout-minutes: 20
+    env:
+      IMAGE: ttl.sh/external-dns-openwrt
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      RUN_ID: ${{ github.run_id }}
     steps:
       - name: Download digests
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: digests-*
           path: /tmp/digests
           merge-multiple: true
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
+      # pr-N-1d is the human alias every run overwrites; the run-scoped tag is
+      # what the next step reads the digest back from.
       - name: Create manifest list and push
+        working-directory: /tmp/digests
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          images=()
+          for digest_file in *; do
+            images+=("${IMAGE}@sha256:${digest_file}")
+          done
+          for attempt in 1 2 3; do
+            if timeout 120 docker buildx imagetools create \
+              --tag "${IMAGE}:pr-${PR_NUMBER}-1d" \
+              --tag "${IMAGE}:pr-${PR_NUMBER}-run-${RUN_ID}" \
+              "${images[@]}"; then
+              exit 0
+            fi
+            echo "imagetools create failed (attempt ${attempt})"
+            sleep 5
+          done
+          exit 1
+
+      # ttl.sh is anonymous, so anyone can repoint the run tag between the push
+      # and the read-back. Accept the digest only if its index lists exactly the
+      # manifests this run pushed: each pushed digest is itself an index
+      # (image plus provenance), and imagetools create flattens those.
+      - name: Export image reference
+        timeout-minutes: 5
         working-directory: /tmp/digests
         run: |
           set -euo pipefail
+          digest="$(docker buildx imagetools inspect "${IMAGE}:pr-${PR_NUMBER}-run-${RUN_ID}" --format '{{.Manifest.Digest}}')"
+          ref="${IMAGE}@${digest}"
 
-          PR_NUMBER="${{ github.event.pull_request.number }}"
-          IMAGE_NAME="ttl.sh/external-dns-openwrt"
-          TAG="pr-${PR_NUMBER}-1d"
+          expected="$(for f in *; do
+            docker buildx imagetools inspect "${IMAGE}@sha256:${f}" --raw |
+              jq --raw-output --arg self "sha256:${f}" '[.manifests[]?.digest] | if length == 0 then [$self] else . end | .[]'
+          done | LC_ALL=C sort --unique)"
+          found="$(docker buildx imagetools inspect "${ref}" --raw | jq --raw-output '.manifests[]?.digest' | LC_ALL=C sort --unique)"
+          if [[ -z "${expected}" || "${expected}" != "${found}" ]]; then
+            echo "::error::${ref} does not list exactly the manifests this run pushed"
+            exit 1
+          fi
 
-          # Build image references array
-          images=()
-          for digest_file in *; do
-            [[ -f "$digest_file" ]] || continue
-            images+=("${IMAGE_NAME}@sha256:${digest_file}")
-          done
-
-          # Create multi-arch manifest
-          docker buildx imagetools create \
-            --tag "${IMAGE_NAME}:${TAG}" \
-            "${images[@]}"
-
-      - name: Inspect image
-        run: |
-          PR_NUMBER="${{ github.event.pull_request.number }}"
-          docker buildx imagetools inspect "ttl.sh/external-dns-openwrt:pr-${PR_NUMBER}-1d"
-
-      - name: Generate build summary
-        run: |
-          PR_NUMBER="${{ github.event.pull_request.number }}"
-          IMAGE_TAG="ttl.sh/external-dns-openwrt:pr-${PR_NUMBER}-1d"
-
+          mkdir -p /tmp/refs
+          echo "${ref}" > /tmp/refs/image.ref
           {
-            echo "## Multi-arch Container Image"
+            echo "## Multi-arch container image (linux/amd64, linux/arm64)"
             echo ""
-            echo "### Image Tag"
-            echo "- \`${IMAGE_TAG}\`"
-            echo ""
-            echo "### Platforms"
-            echo "- linux/amd64"
-            echo "- linux/arm64"
-            echo ""
-            echo "### Pull Command"
             echo '```bash'
-            echo "podman pull ${IMAGE_TAG}"
+            echo "podman pull ${ref}"
             echo '```'
             echo ""
-            echo "> **Note:** Image expires in 24 hours (ttl.sh)"
+            echo "The \`${IMAGE}:pr-${PR_NUMBER}-1d\` tag is mutable: anyone can overwrite a ttl.sh tag. The \`-1d\` suffix sets no lifetime; the image expires on ttl.sh's own schedule."
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # Comment on PR after all builds complete
-  notify:
-    name: Notify PR
-    needs: merge-manifests
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check if first build
-        id: first_build
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+      - name: Upload image reference
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          result-encoding: string
-          script: |
-            const labels = await github.rest.issues.listLabelsOnIssue({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.payload.pull_request.number
-            });
-
-            const hasLabel = labels.data.some(label => label.name === 'Container Available');
-            return hasLabel ? 'false' : 'true';
-
-      - name: Add Container Available label
-        if: steps.first_build.outputs.result == 'true'
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-        with:
-          script: |
-            github.rest.issues.addLabels({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.payload.pull_request.number,
-              labels: ['Container Available']
-            })
-
-      - name: Comment on PR (first time only)
-        if: steps.first_build.outputs.result == 'true'
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-        with:
-          script: |
-            const prNumber = context.payload.pull_request.number;
-            const imageTag = `ttl.sh/external-dns-openwrt:pr-${prNumber}-1d`;
-
-            github.rest.issues.createComment({
-              issue_number: prNumber,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body: `## Container image available\n\n**Multi-arch image (amd64 + arm64):**\n\`\`\`bash\npodman pull ${imageTag}\n\`\`\`\n\n> **Note:** Image is rebuilt on every commit and expires after 24 hours (hosted on ttl.sh).`
-            })
+          name: image-ref
+          path: /tmp/refs/image.ref
+          if-no-files-found: error
+          retention-days: 1
