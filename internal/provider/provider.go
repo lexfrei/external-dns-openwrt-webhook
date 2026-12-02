@@ -66,9 +66,16 @@ type Provider struct {
 	ownerID string
 	filter  endpoint.DomainFilterInterface
 
-	// Serializes batches with each other and with Records, so that a batch
-	// deletes exactly the sections it read.
+	// Serializes batches. Each runs in its own rpcd session and checks its
+	// CNAMEs against the committed config, so two at once could each pass
+	// and together commit a duplicate alias. Records reads only committed
+	// sections through the shared session and AdjustEndpoints reads nothing,
+	// so neither waits for a batch; TestReadsDoNotWaitForABatch pins that.
 	mu sync.Mutex
+
+	// Keeps the reset and refill of DNSRecordsManaged from interleaving
+	// between concurrent reads.
+	gaugeMu sync.Mutex
 }
 
 // New returns a provider that manages only the sections marked with ownerID.
@@ -86,9 +93,6 @@ type record struct {
 
 // Records returns the records owned by this provider that match the domain filter.
 func (p *Provider) Records(ctx context.Context) ([]*endpoint.Endpoint, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
 	sections, err := p.read(ctx, p.client)
 	if err != nil {
 		return nil, err
@@ -121,11 +125,14 @@ func (p *Provider) Records(ctx context.Context) ([]*endpoint.Endpoint, error) {
 		})
 	}
 
+	p.gaugeMu.Lock()
 	dnsmetrics.DNSRecordsManaged.Reset()
 
 	for recordType, count := range counts {
 		dnsmetrics.DNSRecordsManaged.WithLabelValues(recordType).Set(count)
 	}
+
+	p.gaugeMu.Unlock()
 
 	return endpoints, nil
 }

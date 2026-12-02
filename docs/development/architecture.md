@@ -49,7 +49,7 @@ rpcd does not write uci changes straight to the config. It stages them per sessi
 
 If any step before the commit fails, the provider calls `uci revert` in the batch's session and returns the error, so nothing of the batch reaches the router config. If rpcd drops the session in the middle of the batch, the staged changes go with it and the batch fails the same way; it never continues in another session, which would commit only part of it. An apply that answers "no data" after changes were staged is an error for the same reason. external-dns retries on its next sync. An update is a delete and an add in the same batch. Records are matched by name and type, and a section someone else deleted in the meantime counts as deleted.
 
-Batches are serialized with each other and with reading records, so that a batch deletes exactly the sections it read.
+Batches of one instance are serialized: each checks its CNAMEs against the committed config, so two at once could each pass the check and together commit a duplicate alias. Nothing serializes writers outside the process: another instance of this webhook, LuCI or the uci CLI writing at the same moment can complete a CNAME loop or duplicate alias that neither batch would alone, so instances sharing a router must not publish CNAMEs that name each other's records. Reading records does not wait for a batch; it sees only committed sections through the shared session, so a long batch does not make `/readyz` fail.
 
 ## What a batch writes
 

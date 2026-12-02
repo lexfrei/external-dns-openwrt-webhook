@@ -29,6 +29,7 @@ const (
 	keyIP       = "ip"
 	keyName     = "name"
 	keyTarget   = "target"
+	keyValues   = "values"
 	keyOwner    = "external_dns"
 	callApply   = "uci.apply"
 	configDHCP  = "dhcp"
@@ -164,7 +165,7 @@ func (f *fakeUCI) call(_ context.Context, object, method string, args, out any) 
 
 	switch name {
 	case "uci.get":
-		reply = map[string]any{"values": f.staged}
+		reply = map[string]any{keyValues: f.staged}
 	case "uci.add":
 		f.nextID++
 		id := "cfg" + strconv.Itoa(f.nextID)
