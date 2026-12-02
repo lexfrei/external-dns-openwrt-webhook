@@ -19,6 +19,17 @@
   "customManagers": [
     {
       "customType": "regex",
+      "description": "Track the external-dns chart version pinned in the helm install commands of the README and the docs. The pattern requires the --version flag on the line after the external-dns/external-dns chart reference, so no other version literal can match",
+      "matchStrings": [
+        "external-dns/external-dns \\\\\\n\\s+--version (?<currentValue>\\d+\\.\\d+\\.\\d+)"
+      ],
+      "depNameTemplate": "external-dns",
+      "datasourceTemplate": "helm",
+      "registryUrlTemplate": "https://kubernetes-sigs.github.io/external-dns/",
+      "managerFilePatterns": ["/^README\\.md$/", "/^docs/.+\\.md$/"]
+    },
+    {
+      "customType": "regex",
       "description": "Track the OpenWrt release the e2e matrix boots. The datasource is the rootfs image e2e pulls, not the source tags, because an image can follow a release tag by days; tags of other architectures, snapshots and release candidates do not match the extract pattern and are skipped",
       "matchStrings": [
         "\\n\\s+openwrt:\\n\\s+- \"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""
