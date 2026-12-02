@@ -31,7 +31,7 @@ The script starts the official `openwrt/rootfs` image in a privileged container,
 
 ## Lint
 
-CI runs golangci-lint v2.14.0. Use the same version, with the Go toolchain from `go.mod` and the `e2e` build tag:
+CI runs golangci-lint v2.15.0. Use the same version, with the Go toolchain from `go.mod` and the `e2e` build tag:
 
 ```bash
 GOTOOLCHAIN=go1.27.4 golangci-lint run --build-tags=e2e ./...
