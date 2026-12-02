@@ -70,4 +70,13 @@ groups:
           severity: warning
         annotations:
           summary: The webhook cannot apply DNS changes to the router
+      - alert: ExternalDNSOpenWrtRecordsRefused
+        expr: increase(external_dns_openwrt_records_refused_total[15m]) > 0
+        for: 1h
+        labels:
+          severity: info
+        annotations:
+          summary: external-dns keeps asking for records the router cannot take
 ```
+
+A refused record is invisible to external-dns, which receives a success and plans the record again on every sync. The second rule surfaces it; the webhook log names the record and the reason.

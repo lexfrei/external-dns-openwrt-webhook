@@ -37,7 +37,7 @@ const (
 	shutdownTimeout = 10 * time.Second
 
 	webhookReadTimeout  = 30 * time.Second
-	webhookWriteTimeout = 60 * time.Second
+	webhookWriteTimeout = 150 * time.Second
 	webhookIdleTimeout  = 120 * time.Second
 	healthReadTimeout   = 5 * time.Second
 	healthWriteTimeout  = 10 * time.Second

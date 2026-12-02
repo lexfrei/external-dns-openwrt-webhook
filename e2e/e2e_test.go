@@ -179,13 +179,17 @@ func TestProviderAgainstRouter(t *testing.T) {
 	assert.NotContains(t, router(t, "uci show dhcp"), "external_dns")
 	assert.Empty(t, stagedDeltas(t))
 
-	// The provider relies on these answers to tell an empty batch from a
-	// failed one and a section someone else removed from an error.
+	// In a session with nothing staged, apply answers no data, so the
+	// provider never calls it there and fails a batch that gets this answer
+	// after staging; revert succeeds. Deleting a missing section answers not
+	// found, which the provider takes as already gone.
 	session, err := client.Session(ctx)
 	require.NoError(t, err)
 
 	err = session.Call(ctx, "uci", "apply", map[string]any{"rollback": false}, nil)
 	require.ErrorIs(t, err, ubus.ErrNoData)
+
+	require.NoError(t, session.Call(ctx, "uci", "revert", map[string]any{argConfig: configDHCP}, nil))
 
 	err = session.Call(ctx, "uci", "delete", map[string]any{argConfig: configDHCP, "section": "missing"}, nil)
 	require.ErrorIs(t, err, ubus.ErrNotFound)

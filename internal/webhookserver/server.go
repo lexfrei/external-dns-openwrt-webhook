@@ -16,14 +16,19 @@ import (
 // The wire contract with external-dns v0.24.0 (sigs.k8s.io/external-dns/provider/webhook):
 // bodies are its own endpoint and plan types as JSON, decoded leniently so a
 // field a newer release adds is ignored; successful responses carry
-// mediaType. The client retries 500 to 510 on its next sync and treats every
-// other failure, 429 included, as permanent, so a provider failure is a 500
-// and only a malformed request a 400. The negotiate body is an
+// mediaType. The client turns 500 to 510 into a soft error, which its
+// controller logs and retries on the next sync. Any other failure, a 4xx
+// (429 and 413 included) or the request outliving the client's read plus
+// write timeout (--webhook-provider-read-timeout 5s and
+// --webhook-provider-write-timeout 10s by default), ends the controller's
+// Run, and external-dns exits (controller/controller.go Run,
+// controller/execute.go). So a provider failure is a 500, only a request
+// that can never succeed is a 400, request bodies are read up to the
+// client's own 32 MiB default. Install examples set both client timeouts to
+// 60s (120s combined); larger plans may require more. The negotiate body is an
 // endpoint.DomainFilter, whose JSON differs from the Filters schema in
-// api/webhook/openapi.yaml. The client gives up after its read plus write
-// timeout, 15 seconds by default, and caps bodies at 32 MiB; requests here
-// are capped lower, at maxRequestBodySize. The TestExternalDNSContract tests
-// pin all of it with the external-dns client itself.
+// api/webhook/openapi.yaml. The TestExternalDNSContract tests pin all of it
+// with the external-dns client itself.
 //
 // The bodies are encoded with the v1 encoding/json API on purpose: the
 // endpoint and plan types carry tags and Marshaler methods written for it,
@@ -33,8 +38,7 @@ import (
 const (
 	mediaType = "application/external.dns.webhook+json;version=1"
 
-	// About 10,000 records at the half kilobyte per record external-dns
-	// estimates; a batch that large would time out on the router anyway.
+	// external-dns's default --webhook-provider-max-body-size.
 	maxRequestBodySize = 5 << 20
 
 	errorKey = "error"

@@ -33,9 +33,15 @@ Test the login by hand with the `curl` command from [Router Setup](../configurat
 | `refusing record` | The webhook left one record out and wrote the rest of the batch. The `reason` field says why; see below. Each refusal is counted in `external_dns_openwrt_records_refused_total`. |
 | dnsmasq does not start after a sync, logging `CNAME loop` or `duplicate CNAME` | Two writers committed CNAMEs at the same moment that together loop or repeat an alias; each webhook instance checks only the config committed when its batch starts. Remove one of the sections, and keep instances sharing a router from publishing CNAMEs that name each other's records. |
 
-A failed batch changes nothing on the router. external-dns retries it on the next sync.
+A staging failure commits nothing; the provider reverts the staged changes. A network failure after apply is sent can leave its outcome unknown: revert cannot undo a commit that already happened. external-dns reads actual state on the next sync.
+
+## external-dns restarts over and over
+
+external-dns v0.24.0 exits when the webhook answers a request with anything but success or a 500 to 510, or does not answer within the client's read plus write timeout (`--webhook-provider-read-timeout`, `--webhook-provider-write-timeout`, 15 seconds in all by default). Kubernetes restarts it, and it sends the same request again. Its log ends with `failed to do run once`. Install examples set both client timeouts to 60s, giving a 120s request budget. The webhook write timeout is 150s. If a batch exceeds those budgets, increase both client timeouts and the server write timeout with margin. Measure the largest plan, including a single endpoint with many targets: per-call cost grows with the staged delta, so a linear extrapolation is unsafe. The webhook does not split a plan: a prefix of otherwise safe CNAME updates could stop dnsmasq.
 
 ## A record is not created
+
+A refused record does not fail the sync: the webhook answers external-dns with success, so external-dns plans the record again on every sync and logs nothing about it. It shows only in the webhook's log and in `external_dns_openwrt_records_refused_total`; see [Monitoring](monitoring.md#alert-example) for an alert.
 
 - `refusing record` with `reason=unsupported` in the log: the record is a type other than A, AAAA or CNAME, its name or CNAME target is not a host name (a wildcard, for example), it has a set identifier, an A or AAAA target is not an address of that family, or it is a CNAME with more than one target. See [DNS Record Types](../reference/dns-records.md).
 - `refusing record` with `reason=domain_filter`: the name is outside `WEBHOOK_DOMAIN_FILTER`.

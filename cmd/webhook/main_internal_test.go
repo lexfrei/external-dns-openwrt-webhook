@@ -7,12 +7,19 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/lexfrei/external-dns-openwrt-webhook/internal/config"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/external-dns/endpoint"
 )
+
+func TestNewServers_WriteTimeoutExceedsDocumentedClientBudget(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, 150*time.Second, testServers("localhost")["webhook"].WriteTimeout)
+}
 
 func testServers(host string) map[string]*http.Server {
 	cfg := &config.Config{

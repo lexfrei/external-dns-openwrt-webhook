@@ -42,12 +42,13 @@ Each section also carries `external_dns` with the owner ID. Reading records mean
 
 rpcd does not write uci changes straight to the config. It stages them per session, and `uci apply` commits everything the session staged. The provider runs each batch in a new session of its own:
 
-1. Log in to a new session and read the owned sections in it.
-2. Stage a `uci delete` for every section that belongs to a deleted or updated record.
-3. Stage a `uci add` for every target of a created or updated record.
-4. Commit with one `uci apply`.
+1. Read `dhcp` through the shared session and decide what the batch writes. If it writes nothing, stop here: no session is opened and `uci apply` is not called.
+2. Log in to a new session, read `dhcp` again in it, and decide again.
+3. Stage a `uci delete` for every section that belongs to a deleted or updated record.
+4. Stage a `uci add` for every target of a created or updated record.
+5. Commit with one `uci apply`, unless nothing was staged because the sections to delete were already gone.
 
-If any step before the commit fails, the provider calls `uci revert` in the batch's session and returns the error, so nothing of the batch reaches the router config. If rpcd drops the session in the middle of the batch, the staged changes go with it and the batch fails the same way; it never continues in another session, which would commit only part of it. An apply that answers "no data" after changes were staged is an error for the same reason. external-dns retries on its next sync. An update is a delete and an add in the same batch. Records are matched by name and type, and a section someone else deleted in the meantime counts as deleted.
+If staging or the apply fails, the provider calls `uci revert` in the batch's session and returns the error, so nothing of the batch reaches the router config. If rpcd drops the session in the middle of the batch, the staged changes go with it and the batch fails the same way; it never continues in another session, which would commit only part of it. An apply that answers "no data" after changes were staged is an error for the same reason. external-dns retries on its next sync. An update is a delete and an add in the same batch. Records are matched by name and type, and a section someone else deleted in the meantime counts as deleted.
 
 Batches of one instance are serialized: each checks its CNAMEs against the committed config, so two at once could each pass the check and together commit a duplicate alias. Nothing serializes writers outside the process: another instance of this webhook, LuCI or the uci CLI writing at the same moment can complete a CNAME loop or duplicate alias that neither batch would alone, so instances sharing a router must not publish CNAMEs that name each other's records. Reading records does not wait for a batch; it sees only committed sections through the shared session, so a long batch does not make `/readyz` fail.
 
@@ -58,6 +59,7 @@ Batches of one instance are serialized: each checks its CNAMEs against the commi
 - A record the router cannot serve, outside the domain filter, or a CNAME that would repeat an alias or close a loop with any `cname` section in `dhcp`, hand-made ones included, is left out with a warning and counted in `external_dns_openwrt_records_refused_total`. The rest of the batch is written, so one record cannot block the others.
 - Among CNAMEs of the same batch that conflict with each other, the first in batch order wins: updated records come before created ones, each in the order external-dns sent them.
 - An update is atomic per record: if the new version is refused, the old one is not deleted either. Plain deletions are always performed.
+- All admitted changes are staged and applied together. Stopping between updates could commit a CNAME loop even though the full final graph is safe. Staging or cancellation failure triggers a revert in the same session. Once apply has been sent, a network failure can leave its outcome unknown; the next read reconciles actual state, and revert cannot undo an apply that already committed.
 
 ## What dnsmasq does with it
 

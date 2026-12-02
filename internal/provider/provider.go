@@ -20,15 +20,17 @@ import (
 )
 
 // The rpcd contract: the provider calls the uci methods get, add, delete,
-// apply with rollback false, and revert, always on the dhcp config. It relies
-// on rpcd answering ubus.ErrNoData to apply when the session has nothing
-// staged, and ubus.ErrNotFound to delete when the section is gone.
-// hack/rpcd-acl.json grants exactly these calls;
-// TestRPCDContract_ACLGrantsExactlyTheCallsMade pins both, and the e2e test
-// checks the statuses against a real rpcd. apply and revert act on the batch
-// session's staged changes only: changes pending in another session, such as
-// unsaved LuCI edits, or in root's own save directory are neither committed
-// nor dropped, as TestBatchesLeaveForeignPendingChangesAlone checks.
+// apply with rollback false, and revert, always on the dhcp config.
+// hack/rpcd-acl.json grants exactly these calls, and
+// TestRPCDContract_ACLGrantsExactlyTheCallsMade pins both. apply is called
+// only after at least one change was staged, and any error from it, no data
+// included, fails the batch. delete answering ubus.ErrNotFound means the
+// section is already gone. revert with nothing staged answers success on a
+// real rpcd; the provider accepts ubus.ErrNoData there as well. apply and
+// revert act on the batch session's staged changes only: changes pending in
+// another session, such as unsaved LuCI edits, or in root's own save
+// directory are neither committed nor dropped, as
+// TestBatchesLeaveForeignPendingChangesAlone checks.
 const (
 	uciObject  = "uci"
 	uciConfig  = "dhcp"
@@ -168,18 +170,20 @@ func parseSection(options map[string]any) (record, bool) {
 	}
 }
 
-// ApplyChanges reads the owned sections, stages every deletion and creation
-// and commits them with a single uci apply, all in one rpcd session of its
-// own, so dnsmasq reloads once per batch. A batch that fails before the apply
-// commits nothing: rpcd keeps staged changes in the session, and the provider
-// reverts them, or they are gone with a lost session.
+// ApplyChanges reads dhcp and, when the batch would change anything, opens an
+// rpcd session of its own, reads dhcp again there, stages every deletion and
+// creation and commits them with a single uci apply, so dnsmasq reloads once
+// per batch. A batch that fails before the apply commits nothing: rpcd keeps
+// staged changes in the session, and the provider reverts them, or they are
+// gone with a lost session.
 // TestApplyChanges_SessionLostMidBatchFailsWithNothingCommitted pins this.
 //
 // ApplyChanges is the one place that decides what reaches the router; see
 // admit. One record it refuses never blocks the others: the record is left
 // out of the batch, logged and counted in RecordsRefused, and the rest is
-// committed. An error fails the whole batch only when the router or the
-// session does. TestApplyChanges_RefusedRecordsDoNotBlockTheBatch pins this.
+// committed together. An error fails the whole batch only when the router
+// or the session does. TestApplyChanges_RefusedRecordsDoNotBlockTheBatch
+// pins this.
 func (p *Provider) ApplyChanges(ctx context.Context, changes *plan.Changes) error {
 	dnsmetrics.DNSChangesApplied.WithLabelValues("create").Observe(float64(len(changes.Create)))
 	dnsmetrics.DNSChangesApplied.WithLabelValues("update").Observe(float64(len(changes.UpdateNew)))
@@ -195,11 +199,25 @@ func (p *Provider) ApplyChanges(ctx context.Context, changes *plan.Changes) erro
 	start := time.Now()
 	status := "success"
 
-	session, err := p.client.Session(ctx)
+	// A batch that would stage nothing, such as one whose only record is
+	// refused on every sync, needs no session of its own and no apply.
+	current, err := p.read(ctx, p.client)
 	if err == nil {
-		err = p.stageAndApply(ctx, session, changes)
-		if err != nil {
-			revert(ctx, session)
+		creates, deleted, refused := p.admit(current, changes)
+		if len(creates)+len(deleted) == 0 {
+			logRefusals(ctx, refused)
+
+			return nil
+		}
+
+		var session ubus.Caller
+
+		session, err = p.client.Session(ctx)
+		if err == nil {
+			err = p.stageAndApply(ctx, session, changes)
+			if err != nil {
+				revert(ctx, session)
+			}
 		}
 	}
 
@@ -337,6 +355,12 @@ func (p *Provider) AdjustEndpoints(ctx context.Context, endpoints []*endpoint.En
 	}
 
 	return adjusted, nil
+}
+
+func logRefusals(ctx context.Context, refused []refusal) {
+	for _, refusal := range refused {
+		refuse(ctx, refusal.endp, refusal.reason, refusal.detail)
+	}
 }
 
 // refusal is a record ApplyChanges leaves out, and why.
@@ -491,6 +515,9 @@ func revert(ctx context.Context, session ubus.Caller) {
 	}
 }
 
+// stageAndApply stages the entire admitted plan before applying it. A prefix
+// of a safe final CNAME graph can contain a loop; stopping between updates is
+// not safe. TestTransaction_NeverCommitsAnUnsafePrefix pins this.
 func (p *Provider) stageAndApply(ctx context.Context, session ubus.Caller, changes *plan.Changes) error {
 	current, err := p.read(ctx, session)
 	if err != nil {
@@ -498,45 +525,49 @@ func (p *Provider) stageAndApply(ctx context.Context, session ubus.Caller, chang
 	}
 
 	creates, deleted, refused := p.admit(current, changes)
+	logRefusals(ctx, refused)
 
-	for _, refusal := range refused {
-		refuse(ctx, refusal.endp, refusal.reason, refusal.detail)
+	staged, err := p.stage(ctx, session, deleted, creates)
+	if err != nil {
+		return err
 	}
 
-	sections := sectionsToCreate(creates, p.ownerID)
+	if staged == 0 {
+		return nil
+	}
+
+	err = session.Call(ctx, uciObject, "apply", map[string]any{"rollback": false}, nil)
+
+	return errors.Wrap(err, "failed to apply dhcp config")
+}
+
+func (p *Provider) stage(ctx context.Context, session ubus.Caller, deleted []record, creates []*endpoint.Endpoint) (int, error) {
 	staged := 0
 
 	for _, rec := range deleted {
 		// ErrNotFound: someone else removed the section after it was read.
-		err = session.Call(ctx, uciObject, "delete", map[string]any{argConfig: uciConfig, "section": rec.section}, nil)
+		err := session.Call(ctx, uciObject, "delete", map[string]any{argConfig: uciConfig, "section": rec.section}, nil)
 		if errors.Is(err, ubus.ErrNotFound) {
 			continue
 		}
 
 		if err != nil {
-			return errors.Wrapf(err, "failed to delete %s record %s", rec.recordType, rec.name)
+			return staged, errors.Wrapf(err, "failed to delete %s record %s", rec.recordType, rec.name)
 		}
 
 		staged++
 	}
 
-	for _, sec := range sections {
+	for _, sec := range sectionsToCreate(creates, p.ownerID) {
 		args := map[string]any{argConfig: uciConfig, "type": sec.sectionType, "values": sec.values}
 
-		err = session.Call(ctx, uciObject, "add", args, nil)
+		err := session.Call(ctx, uciObject, "add", args, nil)
 		if err != nil {
-			return errors.Wrapf(err, "failed to add %s section %v", sec.sectionType, sec.values)
+			return staged, errors.Wrapf(err, "failed to add %s section %v", sec.sectionType, sec.values)
 		}
 
 		staged++
 	}
 
-	// "No data" means the session had nothing staged: success for a batch
-	// whose deletions were all gone already, lost changes for any other.
-	err = session.Call(ctx, uciObject, "apply", map[string]any{"rollback": false}, nil)
-	if err != nil && (staged > 0 || !errors.Is(err, ubus.ErrNoData)) {
-		return errors.Wrap(err, "failed to apply dhcp config")
-	}
-
-	return nil
+	return staged, nil
 }

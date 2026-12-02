@@ -60,9 +60,9 @@ Targets with the same name and type are returned as one record. Records never ha
 }
 ```
 
-A record the router cannot take (unsupported, outside the domain filter, or a CNAME that would stop dnsmasq) is left out with a warning, and the rest of the batch is committed in one step. If the new version of an updated record is left out, its old version stays. Among CNAMEs of one batch that conflict with each other, the first wins. If the router or its session fails, the batch is answered with 500 and nothing of it is committed. The body is limited to 5 MB; a larger one gets 413.
+A record the router cannot take (unsupported, outside the domain filter, or a CNAME that would stop dnsmasq) is left out with a warning, and the rest of the batch is committed in one step. If the new version of an updated record is left out, its old version stays. Among CNAMEs of one batch that conflict with each other, the first wins. If the router or its session fails, the batch is answered with 500. Staging failures are reverted; if the network fails after apply is sent, the commit outcome may be unknown and the next sync must read actual state. The body is limited to 32 MiB, external-dns's own default; a larger one gets 413.
 
-external-dns retries 500 to 510 on its next sync. Any other error status, 429 included, is permanent: external-dns does not retry it.
+external-dns v0.24.0 retries 500 to 510 on its next sync. Any other error status, 429 and 413 included, and a request that outlives the client's read plus write timeout (`--webhook-provider-read-timeout`, `--webhook-provider-write-timeout`, 15 seconds in all by default) make external-dns exit; Kubernetes restarts it and it sends the same request again. The webhook therefore answers only a request that can never succeed with a 4xx. Install examples set each client timeout to 60s (120s combined), while the server allows 150s for writing a response; larger plans may require increasing both. See [Batch size](dns-records.md#batch-size).
 
 ### `POST /adjustendpoints`
 

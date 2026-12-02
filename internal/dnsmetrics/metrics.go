@@ -13,7 +13,7 @@ const (
 //
 //nolint:gochecknoglobals // Prometheus metrics must be global
 var (
-	// DNSOperationsTotal counts batches by status.
+	// DNSOperationsTotal counts batches by status; one with nothing to write is not counted.
 	DNSOperationsTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: namespace,
@@ -54,8 +54,8 @@ var (
 		[]string{"change_type"}, // change_type: create/update/delete
 	)
 
-	// RecordsRefused counts records the provider would not write, by reason:
-	// unsupported, domain_filter or cname_conflict.
+	// RecordsRefused counts records the provider left out of a batch, by
+	// reason: unsupported, domain_filter or cname_conflict.
 	RecordsRefused = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: namespace,

@@ -374,10 +374,13 @@ func TestApplyChanges_NothingToDo(t *testing.T) {
 	require.NoError(t, prov.ApplyChanges(t.Context(), &plan.Changes{}))
 	assert.Empty(t, fake.calls)
 
-	// Deleting a record that is already gone stages nothing; rpcd answers "no data".
+	// Deleting a record that is already gone stages nothing, so the batch
+	// opens no session and never calls apply.
 	require.NoError(t, prov.ApplyChanges(t.Context(), &plan.Changes{
 		Delete: []*endpoint.Endpoint{ep(appName, endpoint.RecordTypeA, ipv4One)},
 	}))
+	assert.Zero(t, fake.sessions)
+	assert.Zero(t, fake.count(callApply))
 }
 
 func TestRecords_RoundTripAfterApply(t *testing.T) {
@@ -475,12 +478,32 @@ func TestApplyChanges_SectionAlreadyGoneIsDeleted(t *testing.T) {
 	assert.Empty(t, fake.owned(owner))
 }
 
+// When every section the batch would delete is gone by the time it is
+// deleted, nothing is staged and apply is not called.
+func TestApplyChanges_NothingLeftToStageSkipsApply(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeUCI(domain(appName, ipv4One, owner))
+	fake.before = map[string]func(){firstDelete: func() {
+		fake.staged = map[string]section{}
+		fake.committed = map[string]section{}
+	}}
+
+	require.NoError(t, newProvider(fake).ApplyChanges(t.Context(), &plan.Changes{
+		Delete: []*endpoint.Endpoint{ep(appName, endpoint.RecordTypeA, ipv4One)},
+	}))
+	assert.Equal(t, 1, fake.sessions)
+	assert.Zero(t, fake.count(callApply))
+}
+
 // A batch lives in one rpcd session. Losing it at any step must fail the
 // batch with nothing committed, never finish it in another session.
 func TestApplyChanges_SessionLostMidBatchFailsWithNothingCommitted(t *testing.T) {
 	t.Parallel()
 
-	for _, step := range []string{firstGet, firstDelete, "uci.add#1", secondAdd, callApply + "#1"} {
+	// The first get reads the committed config on the shared session to
+	// decide whether a batch is needed at all; the second is the batch's.
+	for _, step := range []string{"uci.get#2", firstDelete, firstAdd, secondAdd, callApply + "#1"} {
 		t.Run(step, func(t *testing.T) {
 			t.Parallel()
 

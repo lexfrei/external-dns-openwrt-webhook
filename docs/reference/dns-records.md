@@ -57,7 +57,9 @@ Because TXT records are not supported, the TXT registry of external-dns cannot b
 
 ## Batch size
 
-A batch stages one uci call per section, so its duration grows with the number of changes. Measured on a consumer ARM router over the LAN: creating 200 A records in one batch took 2.6 seconds and deleting them 2.7 seconds, about 13 milliseconds per record; reading 200 records took 0.03 seconds. external-dns abandons a webhook request after its read and write timeouts, 15 seconds in all by default (`--webhook-provider-read-timeout`, `--webhook-provider-write-timeout`), so on such hardware about a thousand changes in one batch is the practical ceiling. These figures are a measurement on one router, not a guarantee; slower routers and busier networks lower the ceiling.
+A batch stages one uci call per section, and the cost of a call grows with the size of the batch's staged delta. Measured on a consumer ARM router over the LAN, staging only: 200 calls took 2.7 seconds and 500 calls 12.5 seconds, about 9 milliseconds per call for the first 50 and 18 milliseconds by the 200th; reading 200 records took 0.03 seconds. These figures are a measurement on one router, not a guarantee.
+
+external-dns gives up on a webhook request after the sum of its read and write timeouts and then exits; restarted, it sends the same plan again. Upstream defaults are 5s and 10s; every install example here sets `--webhook-provider-read-timeout=60s` and `--webhook-provider-write-timeout=60s` (120s combined). The webhook HTTP write timeout is 150s, leaving 30s of margin. Each ubus HTTP call retains a separate 30s timeout: a long plan is many calls, not one long call. All admitted changes must be committed together; partial timed commits can leave an unsafe CNAME graph. No record-count maximum is guaranteed. Larger deployments must measure their largest plans and size both client and server timeouts, including for a single endpoint with many targets. An ambiguous network error after sending apply does not prove whether it committed, and revert cannot undo a commit that already happened.
 
 ## Ownership
 

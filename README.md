@@ -16,7 +16,7 @@ Full documentation: <https://openwrt-edns.lexfrei.dev>
 
 - A and AAAA records become `config domain` sections, one per target. CNAME records become `config cname` sections.
 - Every section the webhook creates carries `option external_dns '<owner ID>'`. The webhook reads, changes and deletes only sections with its own owner ID, so records added by hand on the router are never touched.
-- A batch of changes is staged in the rpcd session and committed with one `uci apply`. If any step fails, the staged changes are reverted and the router stays as it was.
+- A batch of changes is staged in the rpcd session and committed with one `uci apply`. If staging fails, the staged changes are reverted. A network failure after apply is sent may leave its outcome unknown; the next sync reads actual state.
 
 ## Requirements
 
@@ -33,7 +33,7 @@ Full documentation: <https://openwrt-edns.lexfrei.dev>
 - Only the default dnsmasq instance is managed.
 - An A or AAAA change makes dnsmasq re-read its hosts file without a restart. A CNAME change restarts dnsmasq, which interrupts DNS and DHCP for a moment.
 - Requests larger than 5 MB are rejected.
-- A batch takes about 13 ms per record on a consumer ARM router (measured, not guaranteed), so about a thousand changes per batch fit in external-dns's default webhook timeout. See [DNS Record Types](docs/reference/dns-records.md#batch-size).
+- A batch is committed whole, never in timed chunks. Install examples give external-dns 120 seconds per request; larger plans may need more. Staging 500 changes took 12.5 seconds on one consumer ARM router, with nonlinear cost growth. See [Batch size](docs/reference/dns-records.md#batch-size).
 
 ## Router setup
 
@@ -113,6 +113,9 @@ provider:
 # Ownership is stored on the router, not in TXT records.
 registry: noop
 policy: sync
+extraArgs:
+  webhook-provider-read-timeout: 60s
+  webhook-provider-write-timeout: 60s
 domainFilters:
   - example.com
 ```

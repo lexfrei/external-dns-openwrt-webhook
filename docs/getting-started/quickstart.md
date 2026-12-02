@@ -67,6 +67,9 @@ provider:
 
 registry: noop
 policy: sync
+extraArgs:
+  webhook-provider-read-timeout: 60s
+  webhook-provider-write-timeout: 60s
 sources:
   - service
 domainFilters:
