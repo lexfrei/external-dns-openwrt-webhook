@@ -109,6 +109,7 @@ provider:
       httpGet:
         path: /readyz
         port: 8080
+      timeoutSeconds: 10
 
 # Ownership is stored on the router, not in TXT records.
 registry: noop

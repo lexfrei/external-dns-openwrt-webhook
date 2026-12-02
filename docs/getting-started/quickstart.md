@@ -64,6 +64,7 @@ provider:
       httpGet:
         path: /readyz
         port: 8080
+      timeoutSeconds: 10
 
 registry: noop
 policy: sync
