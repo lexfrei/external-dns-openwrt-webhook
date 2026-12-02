@@ -1,12 +1,64 @@
 package dnsmetrics
 
-import "github.com/prometheus/client_golang/prometheus"
+import (
+	"github.com/cockroachdb/errors"
+	"github.com/prometheus/client_golang/prometheus"
+)
 
 const namespace = "external_dns_openwrt"
 
 const (
 	labelOperation = "operation"
+
+	OperationApply = "apply"
+	StatusSuccess  = "success"
+	StatusError    = "error"
 )
+
+// RefusalReason is the reason label of records_refused_total. CountRefusal
+// counts only the reasons declared here, each of which Register exposes at
+// zero, and rejects any other value of the type.
+type RefusalReason int
+
+const (
+	ReasonUnsupported RefusalReason = iota + 1
+	ReasonDomainFilter
+	ReasonCNAMEConflict
+)
+
+// ErrUndeclaredReason is returned by CountRefusal for a RefusalReason that is
+// not one of the declared constants, such as the zero value.
+var ErrUndeclaredReason = errors.New("undeclared refusal reason")
+
+// String returns the label value, or "" for an undeclared reason.
+func (r RefusalReason) String() string {
+	switch r {
+	case ReasonUnsupported:
+		return "unsupported"
+	case ReasonDomainFilter:
+		return "domain_filter"
+	case ReasonCNAMEConflict:
+		return "cname_conflict"
+	default:
+		return ""
+	}
+}
+
+func RefusalReasons() []RefusalReason {
+	return []RefusalReason{ReasonUnsupported, ReasonDomainFilter, ReasonCNAMEConflict}
+}
+
+// CountRefusal counts a record the provider left out of a batch.
+func CountRefusal(reason RefusalReason) error {
+	label := reason.String()
+	if label == "" {
+		return errors.Wrapf(ErrUndeclaredReason, "%d", int(reason))
+	}
+
+	recordsRefused.WithLabelValues(label).Inc()
+
+	return nil
+}
 
 // The names and label names below are a contract with the dashboards and
 // alerts built on them, pinned by TestRegister_MetricContract.
@@ -54,9 +106,7 @@ var (
 		[]string{"change_type"}, // change_type: create/update/delete
 	)
 
-	// RecordsRefused counts records the provider left out of a batch, by
-	// reason: unsupported, domain_filter or cname_conflict.
-	RecordsRefused = prometheus.NewCounterVec(
+	recordsRefused = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "records_refused_total",
@@ -96,9 +146,19 @@ func Register(registry *prometheus.Registry) {
 		DNSOperationDuration,
 		DNSRecordsManaged,
 		DNSChangesApplied,
-		RecordsRefused,
+		recordsRefused,
 		ReadinessCacheHits,
 		ReadinessCacheMisses,
 		ReadinessCacheAge,
 	)
+
+	// A counter series that first appears at its first event has no earlier
+	// sample, so Prometheus increase() and rate() miss that event.
+	for _, status := range []string{StatusSuccess, StatusError} {
+		DNSOperationsTotal.WithLabelValues(OperationApply, status)
+	}
+
+	for _, reason := range RefusalReasons() {
+		recordsRefused.WithLabelValues(reason.String())
+	}
 }

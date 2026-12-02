@@ -24,6 +24,8 @@ Health probes and metrics are served on port `8080` (`WEBHOOK_HEALTH_PORT`).
 | `external_dns_openwrt_readiness_cache_misses_total` | counter | | Readiness checks that queried the router |
 | `external_dns_openwrt_readiness_cache_age_seconds` | gauge | | Age of the cached readiness result |
 
+The counters `external_dns_openwrt_dns_operations_total` and `external_dns_openwrt_records_refused_total` expose every label value listed above at 0 from the start of the process, so `increase()` and `rate()` see the first failed batch or refused record after a start. The histograms get their series with the first batch; until then the quantile query below returns nothing, and no alert depends on them.
+
 ## Scraping
 
 With the Prometheus Operator, the external-dns chart can create the ServiceMonitor for the sidecar:
@@ -78,5 +80,7 @@ groups:
         annotations:
           summary: external-dns keeps asking for records the router cannot take
 ```
+
+Both rules fire on a condition that persists, not on a single event: with `for` at least as long as the `increase()` window, a single failed batch followed by successful ones usually clears before the rule fires. external-dns plans a refused record again on every sync, so a refusal recurs while its cause is there.
 
 A refused record is invisible to external-dns, which receives a success and plans the record again on every sync. The second rule surfaces it; the webhook log names the record and the reason.
