@@ -16,12 +16,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to deploy (e.g., 1.0.0 or dev)"
+        description: "Version to deploy: dev builds master, a release builds its tag v<version>"
         required: true
         default: "dev"
-      alias:
-        description: "Alias for this version (e.g., latest)"
-        required: false
       release_version:
         description: "Set by a tag run: also verify that the site serves this release"
         required: false
@@ -51,13 +48,26 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       alias: ${{ steps.version.outputs.alias }}
+      sha: ${{ steps.version.outputs.sha }}
     steps:
+      - name: Check the dispatch inputs
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+        run: |
+          if [[ -n "${RELEASE_VERSION}" && -z "${RELEASE_SHA}" ]]; then
+            echo "::error::release_sha is required with release_version"
+            exit 1
+          fi
+
       # Credentials stay in the checkout: mike and the gh-pages commit below
-      # push with them. Full history for the git-revision-date plugin.
+      # push with them. Full history for the git-revision-date plugin. A
+      # manual run for a release builds that release's tag, not master.
       - name: Checkout repository # zizmor: ignore[artipacked]
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.version != 'dev' && format('v{0}', inputs.version) || '' }}
 
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -77,19 +87,28 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_VERSION: ${{ github.event.inputs.version }}
-          INPUT_ALIAS: ${{ github.event.inputs.alias }}
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REF_NAME" == v* ]]; then
-            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-            echo "alias=latest" >> "$GITHUB_OUTPUT"
+            version="${GITHUB_REF_NAME#v}"
           elif [[ "${EVENT_NAME}" == "workflow_dispatch" && "${INPUT_VERSION}" != "dev" ]]; then
-            echo "version=${INPUT_VERSION}" >> "$GITHUB_OUTPUT"
-            echo "alias=${INPUT_ALIAS}" >> "$GITHUB_OUTPUT"
+            version="${INPUT_VERSION}"
           else
-            echo "version=dev" >> "$GITHUB_OUTPUT"
-            echo "alias=" >> "$GITHUB_OUTPUT"
+            version=dev
           fi
+          alias=""
+          if [[ "${version}" != dev ]]; then
+            # Taken from the workflow's own commit: an older tag checked out
+            # above may predate the script.
+            git show "${GITHUB_SHA}:.github/scripts/docs-release-alias.sh" > "${RUNNER_TEMP}/release-alias.sh"
+            alias="$(mike list --json | jq --raw-output '.[].version' \
+              | bash "${RUNNER_TEMP}/release-alias.sh" "${version}")"
+          fi
+          {
+            echo "version=${version}"
+            echo "alias=${alias}"
+            echo "sha=$(git rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Deploy with mike
         env:
@@ -115,13 +134,17 @@ jobs:
       - name: Publish root files and build marker to gh-pages
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          SHA: ${{ steps.version.outputs.sha }}
         run: |
           set -euo pipefail
-          git fetch origin gh-pages
+          git fetch origin master gh-pages
           git worktree add "${RUNNER_TEMP}/ghp" origin/gh-pages
 
-          cp docs/404.html docs/CNAME "${RUNNER_TEMP}/ghp/"
-          printf '%s' "${GITHUB_SHA}" > "${RUNNER_TEMP}/ghp/${VERSION}/build-sha.txt"
+          # The root files are shared by every version, so they come from
+          # master, not from the release tag this run may have checked out.
+          git show origin/master:docs/404.html > "${RUNNER_TEMP}/ghp/404.html"
+          git show origin/master:docs/CNAME > "${RUNNER_TEMP}/ghp/CNAME"
+          printf '%s' "${SHA}" > "${RUNNER_TEMP}/ghp/${VERSION}/build-sha.txt"
           git -C "${RUNNER_TEMP}/ghp" add 404.html CNAME "${VERSION}/build-sha.txt"
 
           if git -C "${RUNNER_TEMP}/ghp" diff --cached --quiet; then
@@ -219,6 +242,7 @@ jobs:
           CNAME: ${{ needs.publish.outputs.cname }}
           VERSION: ${{ needs.build.outputs.version }}
           ALIAS: ${{ needs.build.outputs.alias }}
+          SHA: ${{ needs.build.outputs.sha }}
           RELEASE_VERSION: ${{ inputs.release_version }}
           RELEASE_SHA: ${{ inputs.release_sha }}
         run: |
@@ -239,12 +263,8 @@ jobs:
           # path=commit pairs the site must serve. The alias of a handed-over
           # release is left out: a newer release queued before this run may
           # have moved it already.
-          if [[ -n "${RELEASE_VERSION}" && -z "${RELEASE_SHA}" ]]; then
-            echo "::error::release_sha is required with release_version"
-            exit 1
-          fi
-          expected=("${VERSION}=${GITHUB_SHA}")
-          [[ -z "${ALIAS}" ]] || expected+=("${ALIAS}=${GITHUB_SHA}")
+          expected=("${VERSION}=${SHA}")
+          [[ -z "${ALIAS}" ]] || expected+=("${ALIAS}=${SHA}")
           [[ -z "${RELEASE_VERSION}" ]] || expected+=("${RELEASE_VERSION}=${RELEASE_SHA}")
 
           converged() {
