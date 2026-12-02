@@ -3,6 +3,7 @@ package webhookserver
 
 import (
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 
@@ -22,13 +23,15 @@ import (
 // write timeout (--webhook-provider-read-timeout 5s and
 // --webhook-provider-write-timeout 10s by default), ends the controller's
 // Run, and external-dns exits (controller/controller.go Run,
-// controller/execute.go). So a provider failure is a 500, only a request
-// that can never succeed is a 400, request bodies are read up to the
-// client's own 32 MiB default. Install examples set both client timeouts to
-// 60s (120s combined); larger plans may require more. The negotiate body is an
-// endpoint.DomainFilter, whose JSON differs from the Filters schema in
-// api/webhook/openapi.yaml. The TestExternalDNSContract tests pin all of it
-// with the external-dns client itself.
+// controller/execute.go). So a provider failure is a 500, and a 400 is
+// reserved for a request that can never succeed. A request must be one JSON
+// document within maxRequestBodySize, this webhook's own resource limit;
+// external-dns limits the responses it reads, not the requests it sends.
+// The install examples set both client timeouts to 60s, 120s in all, and a
+// larger plan may need more. The negotiate body is an endpoint.DomainFilter,
+// whose JSON differs from the Filters schema in api/webhook/openapi.yaml.
+// The TestExternalDNSContract tests pin this with the external-dns client
+// itself.
 //
 // The bodies are encoded with the v1 encoding/json API on purpose: the
 // endpoint and plan types carry tags and Marshaler methods written for it,
@@ -38,8 +41,8 @@ import (
 const (
 	mediaType = "application/external.dns.webhook+json;version=1"
 
-	// external-dns's default --webhook-provider-max-body-size.
-	maxRequestBodySize = 5 << 20
+	// An independent request resource limit, not the client's response limit.
+	maxRequestBodySize = 32 << 20
 
 	errorKey = "error"
 )
@@ -93,16 +96,23 @@ func (s *Server) GetRecords(w http.ResponseWriter, r *http.Request, _ webhook.Ge
 
 // SetRecords answers POST /records.
 func (s *Server) SetRecords(w http.ResponseWriter, r *http.Request, _ webhook.SetRecordsParams) {
-	var changes plan.Changes
+	var changes *plan.Changes
 
 	if !decode(w, r, &changes) {
+		return
+	}
+
+	err := provider.ValidateChanges(changes)
+	if err != nil {
+		fail(w, r, http.StatusBadRequest, "invalid request body", err)
+
 		return
 	}
 
 	slog.DebugContext(r.Context(), "applying changes",
 		"create", len(changes.Create), "update", len(changes.UpdateNew), "delete", len(changes.Delete))
 
-	err := s.provider.ApplyChanges(r.Context(), &changes)
+	err = s.provider.ApplyChanges(r.Context(), changes)
 	if err != nil {
 		fail(w, r, http.StatusInternalServerError, "failed to apply changes", err)
 
@@ -114,13 +124,26 @@ func (s *Server) SetRecords(w http.ResponseWriter, r *http.Request, _ webhook.Se
 
 // AdjustRecords answers POST /adjustendpoints with the endpoints as the provider adjusts them.
 func (s *Server) AdjustRecords(w http.ResponseWriter, r *http.Request, _ webhook.AdjustRecordsParams) {
-	var endpoints []*endpoint.Endpoint
+	var endpoints *[]*endpoint.Endpoint
 
 	if !decode(w, r, &endpoints) {
 		return
 	}
 
-	adjusted, err := s.provider.AdjustEndpoints(r.Context(), endpoints)
+	if endpoints == nil {
+		fail(w, r, http.StatusBadRequest, "invalid request body", errors.New("endpoints must not be null"))
+
+		return
+	}
+
+	err := provider.ValidateEndpoints(*endpoints)
+	if err != nil {
+		fail(w, r, http.StatusBadRequest, "invalid request body", err)
+
+		return
+	}
+
+	adjusted, err := s.provider.AdjustEndpoints(r.Context(), *endpoints)
 	if err != nil {
 		fail(w, r, http.StatusInternalServerError, "failed to adjust endpoints", err)
 
@@ -132,9 +155,20 @@ func (s *Server) AdjustRecords(w http.ResponseWriter, r *http.Request, _ webhook
 
 // decode reads a request body into out and answers 413 or 400 when it cannot.
 func decode(w http.ResponseWriter, r *http.Request, out any) bool {
-	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBodySize)).Decode(out)
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBodySize))
+
+	err := decoder.Decode(out)
 	if err == nil {
-		return true
+		var extra json.RawMessage
+
+		err = decoder.Decode(&extra)
+		if errors.Is(err, io.EOF) {
+			return true
+		}
+
+		if err == nil {
+			err = errors.New("request must contain one JSON document")
+		}
 	}
 
 	var maxBytesError *http.MaxBytesError

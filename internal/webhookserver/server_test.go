@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/cockroachdb/errors"
@@ -99,7 +101,7 @@ func TestNegotiate_FilterIsReadableByExternalDNS(t *testing.T) {
 func TestGetRecords(t *testing.T) {
 	t.Parallel()
 
-	response := do(t, &fakeProvider{records: sampleEndpoints()}, http.MethodGet, "/records", nil)
+	response := do(t, &fakeProvider{records: sampleEndpoints()}, http.MethodGet, recordsPath, nil)
 
 	require.Equal(t, http.StatusOK, response.Code)
 
@@ -116,7 +118,7 @@ func TestGetRecords(t *testing.T) {
 func TestGetRecords_ProviderError(t *testing.T) {
 	t.Parallel()
 
-	response := do(t, &fakeProvider{err: errors.New("router unreachable")}, http.MethodGet, "/records", nil)
+	response := do(t, &fakeProvider{err: errors.New("router unreachable")}, http.MethodGet, recordsPath, nil)
 
 	assert.Equal(t, http.StatusInternalServerError, response.Code)
 }
@@ -127,7 +129,7 @@ func TestSetRecords_PassesChangesToProvider(t *testing.T) {
 	prov := &fakeProvider{}
 	endpoints := sampleEndpoints()
 
-	response := do(t, prov, http.MethodPost, "/records", &plan.Changes{
+	response := do(t, prov, http.MethodPost, recordsPath, &plan.Changes{
 		Create:    endpoints[:1],
 		UpdateOld: endpoints[1:],
 		UpdateNew: endpoints[1:],
@@ -150,7 +152,7 @@ func TestSetRecords_ProviderError(t *testing.T) {
 
 	prov := &fakeProvider{err: errors.New("apply failed")}
 
-	response := do(t, prov, http.MethodPost, "/records", &plan.Changes{Create: sampleEndpoints()})
+	response := do(t, prov, http.MethodPost, recordsPath, &plan.Changes{Create: sampleEndpoints()})
 
 	assert.Equal(t, http.StatusInternalServerError, response.Code)
 }
@@ -160,7 +162,7 @@ func TestSetRecords_MalformedBody(t *testing.T) {
 
 	prov := &fakeProvider{}
 
-	response := do(t, prov, http.MethodPost, "/records", "not a changes object")
+	response := do(t, prov, http.MethodPost, recordsPath, "not a changes object")
 
 	assert.Equal(t, http.StatusBadRequest, response.Code)
 	assert.Nil(t, prov.applied)
@@ -169,7 +171,7 @@ func TestSetRecords_MalformedBody(t *testing.T) {
 func TestAdjustRecords_ReturnsProviderResult(t *testing.T) {
 	t.Parallel()
 
-	response := do(t, &fakeProvider{}, http.MethodPost, "/adjustendpoints", sampleEndpoints())
+	response := do(t, &fakeProvider{}, http.MethodPost, adjustPath, sampleEndpoints())
 
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 
@@ -188,9 +190,32 @@ func TestSetRecords_IgnoresUnknownFields(t *testing.T) {
 	prov := &fakeProvider{}
 	body := json.RawMessage(`{"create":[{"dnsName":"` + appName + `","recordType":"A","targets":["` + ipv4One + `"],"future":1}],"future":[]}`)
 
-	response := do(t, prov, http.MethodPost, "/records", body)
+	response := do(t, prov, http.MethodPost, recordsPath, body)
 
 	require.Equal(t, http.StatusNoContent, response.Code, response.Body.String())
 	require.NotNil(t, prov.applied)
 	assert.Equal(t, []*endpoint.Endpoint{{DNSName: appName, RecordType: endpoint.RecordTypeA, Targets: endpoint.Targets{ipv4One}}}, prov.applied.Create)
+}
+
+// A plan of tens of thousands of records, over 5 MiB, is accepted; a body
+// beyond the webhook's own 32 MiB resource limit gets 413. external-dns does
+// not cap the requests it sends.
+func TestSetRecords_IndependentRequestBodyLimit(t *testing.T) {
+	t.Parallel()
+
+	endpoints := make([]*endpoint.Endpoint, 0, 80000)
+	for index := range 80000 {
+		endpoints = append(endpoints, &endpoint.Endpoint{DNSName: fmt.Sprintf("host%d.example.com", index), RecordType: endpoint.RecordTypeA, Targets: endpoint.Targets{ipv4One}})
+	}
+
+	body, err := json.Marshal(&plan.Changes{Create: endpoints})
+	require.NoError(t, err)
+	require.Greater(t, len(body), 5<<20)
+
+	response := do(t, &fakeProvider{}, http.MethodPost, recordsPath, json.RawMessage(body))
+	assert.Equal(t, http.StatusNoContent, response.Code)
+
+	oversized := json.RawMessage(`{"create":[],"pad":"` + strings.Repeat("x", 32<<20) + `"}`)
+	response = do(t, &fakeProvider{}, http.MethodPost, recordsPath, oversized)
+	assert.Equal(t, http.StatusRequestEntityTooLarge, response.Code)
 }

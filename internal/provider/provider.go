@@ -185,6 +185,11 @@ func parseSection(options map[string]any) (record, bool) {
 // or the session does. TestApplyChanges_RefusedRecordsDoNotBlockTheBatch
 // pins this.
 func (p *Provider) ApplyChanges(ctx context.Context, changes *plan.Changes) error {
+	err := ValidateChanges(changes)
+	if err != nil {
+		return err
+	}
+
 	dnsmetrics.DNSChangesApplied.WithLabelValues("create").Observe(float64(len(changes.Create)))
 	dnsmetrics.DNSChangesApplied.WithLabelValues("update").Observe(float64(len(changes.UpdateNew)))
 	dnsmetrics.DNSChangesApplied.WithLabelValues("delete").Observe(float64(len(changes.Delete)))
@@ -272,7 +277,7 @@ func refuse(ctx context.Context, endp *endpoint.Endpoint, reason, detail string)
 // record that was written. What a CNAME may not do next to other sections is
 // checked in cname.go.
 func supported(endp *endpoint.Endpoint) bool {
-	if !isHostname(endp.DNSName) || len(endp.Targets) == 0 || endp.SetIdentifier != "" {
+	if endp == nil || !isHostname(endp.DNSName) || len(endp.Targets) == 0 || endp.SetIdentifier != "" {
 		return false
 	}
 
@@ -336,6 +341,11 @@ func normalize(name string) string {
 // router holds and which of several endpoints for one name the planner keeps
 // are known only to ApplyChanges.
 func (p *Provider) AdjustEndpoints(ctx context.Context, endpoints []*endpoint.Endpoint) ([]*endpoint.Endpoint, error) {
+	err := ValidateEndpoints(endpoints)
+	if err != nil {
+		return nil, err
+	}
+
 	adjusted := slices.DeleteFunc(slices.Clone(endpoints), func(endp *endpoint.Endpoint) bool {
 		refused := p.staticRefusal(endp)
 		if refused != nil {

@@ -40,8 +40,8 @@ func TestGolden_ResponseBytes(t *testing.T) {
 		body               any
 	}{
 		{"response-negotiate.json", http.MethodGet, "/", nil},
-		{"response-records.json", http.MethodGet, "/records", nil},
-		{"response-adjustendpoints.json", http.MethodPost, "/adjustendpoints", json.RawMessage(golden(t, "request-adjustendpoints.json"))},
+		{"response-records.json", http.MethodGet, recordsPath, nil},
+		{"response-adjustendpoints.json", http.MethodPost, adjustPath, json.RawMessage(golden(t, "request-adjustendpoints.json"))},
 	} {
 		t.Run(vector.path, func(t *testing.T) {
 			t.Parallel()
@@ -59,7 +59,7 @@ func TestGolden_RequestsFromTheExternalDNSClient(t *testing.T) {
 
 	prov := &fakeProvider{}
 
-	response := do(t, prov, http.MethodPost, "/records", json.RawMessage(golden(t, "request-records.json")))
+	response := do(t, prov, http.MethodPost, recordsPath, json.RawMessage(golden(t, "request-records.json")))
 
 	require.Equal(t, http.StatusNoContent, response.Code, response.Body.String())
 
@@ -86,7 +86,7 @@ func TestGolden_RequestWithOtherCaseAndUnknownFields(t *testing.T) {
 
 	prov := &fakeProvider{}
 
-	response := do(t, prov, http.MethodPost, "/records", json.RawMessage(golden(t, "request-records-variant.json")))
+	response := do(t, prov, http.MethodPost, recordsPath, json.RawMessage(golden(t, "request-records-variant.json")))
 
 	require.Equal(t, http.StatusNoContent, response.Code, response.Body.String())
 	assert.Equal(t, &plan.Changes{
