@@ -86,6 +86,8 @@ kubectl logs --namespace external-dns-openwrt deployment/external-dns-openwrt --
 
 The pod becomes ready only after the webhook has read the records from the router, so a ready pod means the login and the ACL work.
 
+The `external-dns` container may restart once when the pod first starts. See [external-dns restarts once at start](../guides/troubleshooting.md#external-dns-restarts-once-at-start).
+
 ## Images
 
 Release images are published to `ghcr.io/lexfrei/external-dns-openwrt-webhook` for `linux/amd64` and `linux/arm64` and are signed with cosign. Tags have no `v` prefix: git tag `v1.2.3` gives image tag `1.2.3`.
