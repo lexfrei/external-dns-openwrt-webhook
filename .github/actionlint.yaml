@@ -1,0 +1,7 @@
+# actionlint 1.7.12 does not know concurrency.queue yet
+# (https://github.com/rhysd/actionlint/issues/657). Remove this once a
+# release that does is pinned.
+paths:
+  .github/workflows/docs.yaml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
