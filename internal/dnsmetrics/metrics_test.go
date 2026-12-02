@@ -1,0 +1,80 @@
+package dnsmetrics_test
+
+import (
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/lexfrei/external-dns-openwrt-webhook/internal/dnsmetrics"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// contract maps every exported metric to its label names. Dashboards and
+// alerts query these names; renaming one silently empties them.
+func contract() map[string]string {
+	return map[string]string{
+		"external_dns_openwrt_dns_operations_total":           "operation,status",
+		"external_dns_openwrt_dns_operation_duration_seconds": "operation",
+		"external_dns_openwrt_dns_changes_applied":            "change_type",
+		"external_dns_openwrt_dns_records_managed":            "record_type",
+		"external_dns_openwrt_records_refused_total":          "reason",
+		"external_dns_openwrt_readiness_cache_hits_total":     "",
+		"external_dns_openwrt_readiness_cache_misses_total":   "",
+		"external_dns_openwrt_readiness_cache_age_seconds":    "",
+	}
+}
+
+func TestRegister_MetricContract(t *testing.T) {
+	t.Parallel()
+
+	registry := prometheus.NewRegistry()
+	dnsmetrics.Register(registry)
+
+	descs := make(chan *prometheus.Desc)
+
+	go func() {
+		registry.Describe(descs)
+		close(descs)
+	}()
+
+	pattern := regexp.MustCompile(`fqName: "([^"]+)".*variableLabels: \{([^}]*)\}`)
+	registered := map[string]string{}
+
+	for desc := range descs {
+		match := pattern.FindStringSubmatch(desc.String())
+		require.NotNil(t, match, desc.String())
+
+		registered[match[1]] = match[2]
+	}
+
+	assert.Equal(t, contract(), registered)
+}
+
+// The monitoring guide is where operators copy metric names from.
+func TestMonitoringGuideMatchesContract(t *testing.T) {
+	t.Parallel()
+
+	raw, err := os.ReadFile("../../docs/guides/monitoring.md")
+	require.NoError(t, err)
+
+	row := regexp.MustCompile("(?m)^\\| `(external_dns_openwrt_[a-z_]+)` \\| [a-z]+ \\|([^|]*)\\|")
+	values := regexp.MustCompile(`\([^)]*\)`)
+	label := regexp.MustCompile("`([a-z_]+)`")
+	documented := map[string]string{}
+
+	for _, match := range row.FindAllStringSubmatch(string(raw), -1) {
+		names := label.FindAllStringSubmatch(values.ReplaceAllString(match[2], ""), -1)
+		labels := make([]string, 0, len(names))
+
+		for _, name := range names {
+			labels = append(labels, name[1])
+		}
+
+		documented[match[1]] = strings.Join(labels, ",")
+	}
+
+	assert.Equal(t, contract(), documented)
+}

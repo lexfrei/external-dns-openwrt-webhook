@@ -1,0 +1,1 @@
+[{"dnsName":"app.example.com","targets":["192.0.2.10","192.0.2.11"],"recordType":"A","recordTTL":300,"labels":{"owner":"default"},"providerSpecific":[{"name":"webhook/foo","value":"bar"}]}]

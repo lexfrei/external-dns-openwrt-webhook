@@ -1,0 +1,72 @@
+# Synced into the repository by .github/workflows/labels.yaml. Edit labels
+# here: a change made in the web UI is overwritten on the next sync. Labels
+# that are not listed here are left alone. `aliases` renames an existing
+# label in place, so issues and PRs that carry it keep it.
+#
+# kind/* and area/* are applied to pull requests from the Conventional
+# Commits title by .github/scripts/pr-labels.js; every area/* name it can
+# return must be listed here.
+
+- name: kind/feature
+  color: 'a2eeef'
+  description: New feature or request
+  aliases: ['enhancement']
+
+- name: kind/bug
+  color: 'd73a4a'
+  description: Something is not working
+  aliases: ['bug']
+
+- name: kind/documentation
+  color: '0075ca'
+  description: Documentation change
+  aliases: ['documentation']
+
+- name: kind/cleanup
+  color: 'c7def8'
+  description: Cleanup of code, process or technical debt
+
+- name: kind/breaking-change
+  color: 'b60205'
+  description: Changes behaviour or configuration in a way that is not backward compatible
+
+- name: area/provider
+  color: '0e8a16'
+  description: OpenWrt provider and record handling
+- name: area/ubus
+  color: '0e8a16'
+  description: ubus JSON-RPC client
+- name: area/webhook
+  color: '0e8a16'
+  description: Webhook and health HTTP servers, API definitions, entry point
+- name: area/config
+  color: '0e8a16'
+  description: Configuration and environment variables
+- name: area/ci
+  color: '0e8a16'
+  description: CI workflows, repository automation and tooling
+- name: area/docs
+  color: '0e8a16'
+  description: Documentation site and guides
+- name: area/e2e
+  color: '0e8a16'
+  description: End-to-end tests against OpenWrt
+- name: area/deps
+  color: '0e8a16'
+  description: Dependency management
+- name: area/release
+  color: '0e8a16'
+  description: Release process and container image
+- name: area/uncategorized
+  color: 'ededed'
+  description: Title scope maps to no area; pick one by hand
+
+- name: dependencies
+  color: '0366d6'
+  description: Dependency updates
+- name: security
+  color: 'd73a4a'
+  description: Security fixes
+- name: Container Available
+  color: '5319e7'
+  description: A per-PR container image was published for this pull request

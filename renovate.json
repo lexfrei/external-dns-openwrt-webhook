@@ -1,0 +1,52 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["github>lexfrei/renovate-config"],
+  "packageRules": [
+    {
+      "description": "Renovate ships several releases a day; the image pinned in renovate-config.yaml only runs the config validator, so batch its bumps weekly",
+      "matchPackageNames": ["ghcr.io/renovatebot/renovate"],
+      "schedule": ["before 6am on monday"]
+    },
+    {
+      "description": "Bump kin-openapi together with every go-openapi/swag module. A kin-openapi bump alone raises go-openapi/testify/v2 through jsonpointer, and the older swag/loading still in the graph has a test that imports a package testify/v2 has since removed, so go mod tidy fails and the PR arrives without a go.sum. The swag modules are indirect requirements, which Renovate leaves alone unless they are enabled here",
+      "matchManagers": ["gomod"],
+      "matchPackageNames": ["github.com/getkin/kin-openapi", "github.com/go-openapi/swag", "github.com/go-openapi/swag/**"],
+      "enabled": true,
+      "groupName": "kin-openapi",
+      "groupSlug": "kin-openapi"
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Track the external-dns chart version pinned in the helm install commands of the README and the docs. The pattern requires the --version flag on the line after the external-dns/external-dns chart reference, so no other version literal can match",
+      "matchStrings": [
+        "external-dns/external-dns \\\\\\n\\s+--version (?<currentValue>\\d+\\.\\d+\\.\\d+)"
+      ],
+      "depNameTemplate": "external-dns",
+      "datasourceTemplate": "helm",
+      "registryUrlTemplate": "https://kubernetes-sigs.github.io/external-dns/",
+      "managerFilePatterns": ["/^README\\.md$/", "/^docs/.+\\.md$/"]
+    },
+    {
+      "customType": "regex",
+      "description": "Track the OpenWrt release the e2e matrix boots. The datasource is the rootfs image e2e pulls, not the source tags, because an image can follow a release tag by days; tags of other architectures, snapshots and release candidates do not match the extract pattern and are skipped",
+      "matchStrings": [
+        "\\n\\s+openwrt:\\n\\s+- \"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""
+      ],
+      "depNameTemplate": "openwrt/rootfs",
+      "datasourceTemplate": "docker",
+      "extractVersionTemplate": "^x86-64-(?<version>\\d+\\.\\d+\\.\\d+)$",
+      "versioningTemplate": "semver",
+      "managerFilePatterns": ["/^\\.github/workflows/pr\\.yaml$/"]
+    },
+    {
+      "customType": "regex",
+      "description": "Update digest-pinned tool images in GitHub Actions workflows. The tag is there for humans; the digest is what docker resolves, so both have to move together and a single matchString keeps them in step",
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>.*?) depName=(?<depName>.*?)\\n\\s+[A-Z_]+_IMAGE=\"[^\"]+:(?<currentValue>[^\"@]+)@(?<currentDigest>sha256:[a-f0-9]{64})\""
+      ],
+      "managerFilePatterns": ["/^\\.github/workflows/.*\\.ya?ml$/"]
+    }
+  ]
+}

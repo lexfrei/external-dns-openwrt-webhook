@@ -1,0 +1,46 @@
+name: Renovate Config
+
+on:
+  pull_request:
+    paths:
+      - renovate.json
+      - .github/workflows/renovate-config.yaml
+  push:
+    branches: [master]
+    paths:
+      - renovate.json
+      - .github/workflows/renovate-config.yaml
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  validate:
+    name: Validate renovate.json
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # A broken config otherwise shows up only in Renovate's dashboard, after
+      # updates have quietly stopped. --strict also fails on options that need
+      # migrating.
+      - name: Run renovate-config-validator
+        run: |
+          set -euo pipefail
+          # renovate: datasource=docker depName=ghcr.io/renovatebot/renovate
+          RENOVATE_IMAGE="ghcr.io/renovatebot/renovate:45.11.1@sha256:fe7aae0f0d9c4205b0bbfebb1223283560758b48b54e413f42b34cc74e65a3e0"
+          docker run --rm \
+            --volume "${GITHUB_WORKSPACE}/renovate.json:/usr/src/app/renovate.json:ro" \
+            --workdir /usr/src/app \
+            --entrypoint renovate-config-validator \
+            "${RENOVATE_IMAGE}" --strict

@@ -1,0 +1,78 @@
+# Applies kind/* and area/* labels derived from the PR title. Labels are
+# only added, never removed.
+#
+# pull_request_target gives the write token fork PRs need, and is safe here
+# because only the base branch is checked out: the mapping module is read
+# from master, never from the PR. A change to .github/scripts/pr-labels.js
+# therefore takes effect only after it merges; the PR's own copy is tested
+# by the Lint Workflows job in pr.yaml.
+name: PR Labels
+
+on:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] checks out the base branch only
+    types: [opened, reopened, synchronize, edited]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: PR number to relabel
+        required: true
+        type: number
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || inputs.pr_number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  apply:
+    name: Apply derived labels
+    # edited also fires on every description edit; relabel only when the
+    # title changed.
+    if: github.event.action != 'edited' || github.event.changes.title != null
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # addLabels on a pull request.
+      pull-requests: write
+    steps:
+      - name: Checkout base branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Derive and apply labels
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+        with:
+          script: |
+            const { deriveLabels } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/pr-labels.js`);
+
+            const prNumber = Number(process.env.PR_NUMBER);
+            if (!Number.isInteger(prNumber) || prNumber <= 0) {
+              core.setFailed(`Invalid PR number: ${process.env.PR_NUMBER}`);
+              return;
+            }
+
+            let title = context.payload.pull_request?.title;
+            if (title === undefined) {
+              const { data: pr } = await github.rest.pulls.get({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: prNumber,
+              });
+              title = pr.title;
+            }
+
+            const labels = deriveLabels(title);
+            core.info(`PR #${prNumber}: ${labels.join(', ')}`);
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: prNumber,
+              labels,
+            });

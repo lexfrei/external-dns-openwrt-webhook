@@ -1,0 +1,189 @@
+name: Documentation
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - "docs/**"
+      - "mkdocs.yml"
+      - "requirements-docs.txt"
+      - "README.md"
+      - "SECURITY.md"
+      - ".github/workflows/docs.yaml"
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to deploy (e.g., 1.0.0 or dev)"
+        required: true
+        default: "dev"
+      alias:
+        description: "Alias for this version (e.g., latest)"
+        required: false
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  build:
+    name: Build Documentation
+    if: github.event_name == 'push' || github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # mike pushes the built site to the gh-pages branch.
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      alias: ${{ steps.version.outputs.alias }}
+      cname: ${{ steps.version.outputs.cname }}
+    steps:
+      # Credentials stay in the checkout: mike and the gh-pages commit below
+      # push with them. Full history for the git-revision-date plugin.
+      - name: Checkout repository # zizmor: ignore[artipacked]
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.2"
+
+      - name: Install dependencies
+        run: pip install --requirement requirements-docs.txt
+
+      - name: Configure Git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Determine version and alias
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          INPUT_ALIAS: ${{ github.event.inputs.alias }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_NAME" == v* ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+            echo "alias=latest" >> "$GITHUB_OUTPUT"
+          elif [[ "${EVENT_NAME}" == "workflow_dispatch" && "${INPUT_VERSION}" != "dev" ]]; then
+            echo "version=${INPUT_VERSION}" >> "$GITHUB_OUTPUT"
+            echo "alias=${INPUT_ALIAS}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=dev" >> "$GITHUB_OUTPUT"
+            echo "alias=" >> "$GITHUB_OUTPUT"
+          fi
+          cname="$(tr -d '[:space:]' < docs/CNAME)"
+          echo "cname=${cname}" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy with mike
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ALIAS: ${{ steps.version.outputs.alias }}
+        run: |
+          if [[ -n "$ALIAS" ]]; then
+            mike deploy --push --update-aliases "${VERSION}" "${ALIAS}"
+          else
+            mike deploy --push "${VERSION}"
+          fi
+          if [[ -n "$(mike list latest)" ]]; then
+            mike set-default --push latest
+          else
+            mike set-default --push "${VERSION}"
+          fi
+
+      # mike puts each version in its own gh-pages directory and writes nothing
+      # at the root except the version index. Pages needs the custom domain and
+      # the 404 redirect there, and the verify job reads a per-version marker
+      # of the commit this deploy was built from. The marker is reached through
+      # the alias as well only because mike's default alias type is a symlink.
+      - name: Publish root files and build marker to gh-pages
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          git fetch origin gh-pages
+          git worktree add "${RUNNER_TEMP}/ghp" origin/gh-pages
+
+          cp docs/404.html docs/CNAME "${RUNNER_TEMP}/ghp/"
+          printf '%s' "${GITHUB_SHA}" > "${RUNNER_TEMP}/ghp/${VERSION}/build-sha.txt"
+          git -C "${RUNNER_TEMP}/ghp" add 404.html CNAME "${VERSION}/build-sha.txt"
+
+          if git -C "${RUNNER_TEMP}/ghp" diff --cached --quiet; then
+            echo "gh-pages root already current"
+          else
+            git -C "${RUNNER_TEMP}/ghp" commit --message "docs: publish root files and build marker for ${VERSION}"
+            git -C "${RUNNER_TEMP}/ghp" push origin HEAD:gh-pages
+          fi
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ${{ runner.temp }}/ghp
+
+  deploy:
+    name: Deploy Pages
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy Pages artifact
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  verify:
+    name: Verify publication
+    needs: [build, deploy]
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 15
+    steps:
+      - name: Poll the live site until it serves this deploy
+        env:
+          CNAME: ${{ needs.build.outputs.cname }}
+          VERSION: ${{ needs.build.outputs.version }}
+          ALIAS: ${{ needs.build.outputs.alias }}
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          budget_seconds=720
+          interval=15
+          deadline=$(( $(date +%s) + budget_seconds ))
+
+          # No cache-busting: the Pages CDN ignores query strings and client
+          # no-cache, and is purged when a Pages deployment completes.
+          serves() {
+            local got
+            got="$(curl --fail --silent --connect-timeout 10 --max-time 30 \
+              "https://${CNAME}/$1/build-sha.txt")" || return 1
+            [[ "$(tr -d '[:space:]' <<< "${got}")" == "${EXPECTED_SHA}" ]]
+          }
+
+          converged() {
+            serves "${VERSION}" || return 1
+            [[ -z "${ALIAS}" ]] || serves "${ALIAS}"
+          }
+
+          until converged; do
+            if (( $(date +%s) >= deadline )); then
+              echo "::error::https://${CNAME}/${VERSION}/ did not serve build ${EXPECTED_SHA} within ${budget_seconds}s. the Pages deployment did not converge; rerun this workflow."
+              exit 1
+            fi
+            echo "waiting for https://${CNAME} to serve ${EXPECTED_SHA} for ${VERSION}${ALIAS:+ / ${ALIAS}}..."
+            sleep "${interval}"
+          done
+          echo "https://${CNAME} serves build ${EXPECTED_SHA} for '${VERSION}'${ALIAS:+ (alias ${ALIAS})}."

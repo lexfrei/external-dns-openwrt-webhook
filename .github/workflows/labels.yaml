@@ -1,0 +1,77 @@
+name: Labels
+
+on:
+  pull_request:
+    paths:
+      - .github/labels.yml
+      - .github/workflows/labels.yaml
+  push:
+    branches: [master]
+    paths:
+      - .github/labels.yml
+      - .github/workflows/labels.yaml
+  workflow_dispatch:
+  schedule:
+    - cron: '17 4 * * 1'
+
+concurrency:
+  group: labels-sync
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  validate:
+    name: Validate labels.yml
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The limits the labels API enforces, checked before a sync can fail
+      # halfway through.
+      - name: Validate labels.yml
+        run: |
+          set -euo pipefail
+          # $aliases and $n are yq variables, not shell ones.
+          # shellcheck disable=SC2016
+          errors="$(yq '
+            [.[] | select((.name | length) > 50) | "name longer than 50 characters: " + .name] +
+            [.[] | select((.color | test("^[0-9a-fA-F]{6}$")) | not) | "color is not 6 hex digits: " + .name] +
+            [.[] | select((.description // "" | length) > 100) | "description longer than 100 characters: " + .name] +
+            ([.[].name | downcase] | group_by(.) | map(select(length > 1) | "duplicate name: " + .[0])) +
+            ([.[].aliases[]? | downcase] as $aliases | [.[].name | downcase] | map(select(. as $n | $aliases | contains([$n]))) | map("alias collides with a name: " + .))
+            | .[]' .github/labels.yml)"
+          if [[ -n "${errors}" ]]; then
+            echo "${errors}"
+            exit 1
+          fi
+          echo "labels.yml is valid: $(yq 'length' .github/labels.yml) labels"
+
+  sync:
+    name: Sync labels
+    needs: validate
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # Creates, edits and renames repository labels.
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Sync labels
+        uses: EndBug/label-sync@52074158190acb45f3077f9099fea818aa43f97a # v2.3.3
+        with:
+          config-file: .github/labels.yml
+          delete-other-labels: false
