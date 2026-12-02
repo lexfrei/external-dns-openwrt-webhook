@@ -50,6 +50,16 @@ jobs:
       alias: ${{ steps.version.outputs.alias }}
       sha: ${{ steps.version.outputs.sha }}
     steps:
+      - name: Check the dispatch inputs
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+        run: |
+          if [[ -n "${RELEASE_VERSION}" && -z "${RELEASE_SHA}" ]]; then
+            echo "::error::release_sha is required with release_version"
+            exit 1
+          fi
+
       # Credentials stay in the checkout: mike and the gh-pages commit below
       # push with them. Full history for the git-revision-date plugin. A
       # manual run for a release builds that release's tag, not master.
@@ -253,10 +263,6 @@ jobs:
           # path=commit pairs the site must serve. The alias of a handed-over
           # release is left out: a newer release queued before this run may
           # have moved it already.
-          if [[ -n "${RELEASE_VERSION}" && -z "${RELEASE_SHA}" ]]; then
-            echo "::error::release_sha is required with release_version"
-            exit 1
-          fi
           expected=("${VERSION}=${SHA}")
           [[ -z "${ALIAS}" ]] || expected+=("${ALIAS}=${SHA}")
           [[ -z "${RELEASE_VERSION}" ]] || expected+=("${RELEASE_VERSION}=${RELEASE_SHA}")
