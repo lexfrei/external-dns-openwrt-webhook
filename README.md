@@ -30,7 +30,7 @@ Full documentation: <https://openwrt-edns.lexfrei.dev>
 - No wildcard names: A and AAAA records are served from a hosts file, which cannot express them.
 - No TTL: dnsmasq does not keep one per record.
 - A CNAME has exactly one target, and dnsmasq only follows a CNAME to a name it serves itself.
-- Only the default dnsmasq instance is managed.
+- Requires one configured dnsmasq instance. Multi-instance routers are unsupported and rejected: records without an `instance` option would reach every daemon, not just a default one.
 - An A or AAAA change makes dnsmasq re-read its hosts file without a restart. A CNAME change restarts dnsmasq, which interrupts DNS and DHCP for a moment.
 - The webhook rejects requests larger than its independent 32 MiB resource limit with 413, which makes external-dns exit. Reduce the plan per instance or raise the webhook limit in a custom build; the client response-limit flag does not change it.
 - A batch is committed whole, never in timed chunks. Install examples give external-dns 120 seconds per request; larger plans may need more. Staging 500 changes took 12.5 seconds on one consumer ARM router, with nonlinear cost growth. See [Batch size](docs/reference/dns-records.md#batch-size).

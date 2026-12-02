@@ -30,6 +30,7 @@ Test the login by hand with the `curl` command from [Router Setup](../configurat
 | `failed to add ... section` or `failed to delete ... record` with `ubus status 6` | The ACL lacks `add` or `delete` in the `write` list, or the login lacks the `write` entry. |
 | `failed to apply dhcp config` with `ubus status 6` | The ACL lacks `apply`. |
 | `failed to revert staged uci changes` | The ACL lacks `revert`. The failed batch's changes stay staged in its own session; later batches use new sessions and do not commit them. |
+| `multiple dnsmasq instances are unsupported` | The router has more than one configured `dnsmasq` section. This topology is unsupported: unscoped records would reach every daemon. Use one configured dnsmasq instance; no records are written while this error is reported. |
 | `refusing record` | The webhook left one record out and wrote the rest of the batch. The `reason` field says why; see below. Each refusal is counted in `external_dns_openwrt_records_refused_total`. |
 | dnsmasq does not start after a sync, logging `CNAME loop` or `duplicate CNAME` | Two writers committed CNAMEs at the same moment that together loop or repeat an alias; each webhook instance checks only the config committed when its batch starts. Remove one of the sections, and keep instances sharing a router from publishing CNAMEs that name each other's records. |
 

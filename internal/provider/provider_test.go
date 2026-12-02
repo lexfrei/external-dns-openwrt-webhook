@@ -164,7 +164,7 @@ func (f *fakeUCI) call(_ context.Context, object, method string, args, out any) 
 	var reply any
 
 	switch name {
-	case "uci.get":
+	case callGet:
 		reply = map[string]any{keyValues: f.staged}
 	case "uci.add":
 		f.nextID++
@@ -503,7 +503,7 @@ func TestApplyChanges_SessionLostMidBatchFailsWithNothingCommitted(t *testing.T)
 
 	// The first get reads the committed config on the shared session to
 	// decide whether a batch is needed at all; the second is the batch's.
-	for _, step := range []string{"uci.get#2", firstDelete, firstAdd, secondAdd, callApply + "#1"} {
+	for _, step := range []string{secondGet, firstDelete, firstAdd, secondAdd, callApply + "#1"} {
 		t.Run(step, func(t *testing.T) {
 			t.Parallel()
 

@@ -220,9 +220,6 @@ func (p *Provider) ApplyChanges(ctx context.Context, changes *plan.Changes) erro
 		session, err = p.client.Session(ctx)
 		if err == nil {
 			err = p.stageAndApply(ctx, session, changes)
-			if err != nil {
-				revert(ctx, session)
-			}
 		}
 	}
 
@@ -466,7 +463,12 @@ func (p *Provider) staticRefusal(endp *endpoint.Endpoint) *refusal {
 	}
 }
 
-// read returns every section of the dhcp config by section ID.
+// read rejects multi-instance configurations: OpenWrt includes domain and
+// cname sections without an instance option in every dnsmasq instance, not
+// just a default one. Zero configured instances is an inert config, allowed
+// but serving no DNS. This application-level check runs before admission
+// and again in the batch session, not as isolation against external writers.
+// TestTopology_RecheckedInsideTheMutationSession pins the second check.
 func (p *Provider) read(ctx context.Context, caller ubus.Caller) (map[string]map[string]any, error) {
 	var reply struct {
 		Values map[string]map[string]any `json:"values"`
@@ -475,6 +477,18 @@ func (p *Provider) read(ctx context.Context, caller ubus.Caller) (map[string]map
 	err := caller.Call(ctx, uciObject, "get", map[string]any{argConfig: uciConfig}, &reply)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to read dhcp config")
+	}
+
+	instances := 0
+
+	for _, options := range reply.Values {
+		if options[".type"] == "dnsmasq" {
+			instances++
+		}
+	}
+
+	if instances > 1 {
+		return nil, errors.New("multiple dnsmasq instances are unsupported: use a router with one configured dnsmasq instance")
 	}
 
 	return reply.Values, nil
@@ -539,6 +553,8 @@ func (p *Provider) stageAndApply(ctx context.Context, session ubus.Caller, chang
 
 	staged, err := p.stage(ctx, session, deleted, creates)
 	if err != nil {
+		revert(ctx, session)
+
 		return err
 	}
 
@@ -547,6 +563,9 @@ func (p *Provider) stageAndApply(ctx context.Context, session ubus.Caller, chang
 	}
 
 	err = session.Call(ctx, uciObject, "apply", map[string]any{"rollback": false}, nil)
+	if err != nil {
+		revert(ctx, session)
+	}
 
 	return errors.Wrap(err, "failed to apply dhcp config")
 }

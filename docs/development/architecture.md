@@ -38,6 +38,12 @@ The router exposes ubus over HTTP at `/ubus` (uhttpd-mod-ubus), and rpcd authori
 
 Each section also carries `external_dns` with the owner ID. Reading records means reading the whole `dhcp` config once, keeping the sections with the right owner ID, and grouping them by name and type.
 
+## Supported dnsmasq topology
+
+Deploy with one configured dnsmasq instance. OpenWrt includes `domain` and `cname` sections without an `instance` option in every configured daemon, so multi-instance routers are unsupported. Each config read rejects more than one `dnsmasq` section: Records diagnoses this through readiness, and ApplyChanges checks before opening a batch and again inside its session before staging. A topology rejection stages nothing and calls no revert or apply. Zero sections means no configured daemon, not multiple daemons; the inert config is allowed but serves no DNS until an instance is configured.
+
+These checks validate the configuration observed by the application; they do not lock out LuCI or other external writers. An unrelated writer can change the topology after the check. Do not change dnsmasq topology concurrently with reconciliation.
+
 ## Applying changes
 
 rpcd does not write uci changes straight to the config. It stages them per session, and `uci apply` commits everything the session staged. The provider runs each batch in a new session of its own:

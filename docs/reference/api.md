@@ -68,6 +68,8 @@ external-dns v0.24.0 retries 500 to 510 on its next sync. Any other error status
 
 Takes a list of records in the same format as `GET /records` returns and returns the ones the router can serve, without TTLs, provider-specific properties or a trailing dot on CNAME targets. Records of other types, names that are not host names (including wildcards), names outside the domain filter, records with a set identifier, A or AAAA targets that are not addresses of the record's family and CNAMEs with more than one target are dropped. Each endpoint is judged on its own: whether a CNAME conflicts with the router's `cname` sections or with another endpoint is decided when the batch is applied.
 
+A config containing multiple `dnsmasq` sections is unsupported: GET /records returns 500, and so does POST /records with any change in it, without staging, revert or apply; a POST /records with an empty plan returns 204 without reading the config. POST /adjustendpoints remains a static per-endpoint operation and does not inspect topology. Deploy with one configured dnsmasq instance.
+
 ## Health server
 
 Listens on `0.0.0.0:8080`.

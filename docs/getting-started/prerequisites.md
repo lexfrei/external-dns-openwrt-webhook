@@ -12,7 +12,7 @@
 
     The first command must print `session` and `uci`, the second `/ubus`.
 
-- dnsmasq as the DNS server for your clients. The webhook manages the default dnsmasq instance only.
+- One configured dnsmasq instance as the DNS server for your clients. Multi-instance routers are unsupported and rejected: unscoped records reach every configured daemon, not just a default one.
 - An rpcd login for the webhook, see [Router Setup](../configuration/openwrt.md).
 
 ## Network
