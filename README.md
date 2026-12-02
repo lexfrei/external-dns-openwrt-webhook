@@ -142,6 +142,7 @@ Do not set `txtOwnerId` or `txtPrefix`: the router cannot store TXT records, so 
 | `WEBHOOK_EXCLUDE_DOMAIN_FILTER` | Comma-separated domains to leave alone | none |
 | `WEBHOOK_SERVER_HOST` | Webhook API bind address | `localhost` |
 | `WEBHOOK_SERVER_PORT` | Webhook API port | `8888` |
+| `WEBHOOK_SERVER_WRITE_TIMEOUT` | Longest time the webhook API may take to answer one request, a Go duration; must exceed the external-dns client's read plus write timeout, with margin | `150s` |
 | `WEBHOOK_HEALTH_HOST` | Health and metrics bind address | `0.0.0.0` |
 | `WEBHOOK_HEALTH_PORT` | Health and metrics port | `8080` |
 | `WEBHOOK_LOGGING_LEVEL` | `debug`, `info`, `warn` or `error` | `info` |

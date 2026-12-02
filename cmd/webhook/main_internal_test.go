@@ -15,15 +15,20 @@ import (
 	"sigs.k8s.io/external-dns/endpoint"
 )
 
-func TestNewServers_WriteTimeoutExceedsDocumentedClientBudget(t *testing.T) {
+// The configured write timeout applies to the webhook API only; health
+// probes keep their own short budget.
+func TestNewServers_WriteTimeoutFromConfig(t *testing.T) {
 	t.Parallel()
 
-	require.Equal(t, 150*time.Second, testServers("localhost")["webhook"].WriteTimeout)
+	servers := testServers("localhost")
+
+	require.Equal(t, 7*time.Minute, servers["webhook"].WriteTimeout)
+	require.Equal(t, healthWriteTimeout, servers["health"].WriteTimeout)
 }
 
 func testServers(host string) map[string]*http.Server {
 	cfg := &config.Config{
-		Server: config.ServerConfig{Host: host, Port: "0"},
+		Server: config.ServerConfig{Host: host, Port: "0", WriteTimeout: 7 * time.Minute},
 		Health: config.HealthConfig{Host: host, Port: "0"},
 		Debug:  config.DebugConfig{PprofEnabled: true, PprofPort: "0"},
 	}

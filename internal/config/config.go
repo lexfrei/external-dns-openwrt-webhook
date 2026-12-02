@@ -4,6 +4,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/cockroachdb/errors"
 	"github.com/spf13/viper"
@@ -20,6 +21,10 @@ type OpenWrtConfig struct {
 type ServerConfig struct {
 	Host string `mapstructure:"host"`
 	Port string `mapstructure:"port"`
+
+	// WriteTimeout bounds how long the webhook API may take to answer one
+	// request; it must exceed external-dns's read plus write timeout.
+	WriteTimeout time.Duration `mapstructure:"-"`
 }
 
 type HealthConfig struct {
@@ -58,6 +63,9 @@ const (
 	envPprofPort = "WEBHOOK_DEBUG_PPROF_PORT"
 	envOwnerID   = "WEBHOOK_OPENWRT_OWNER_ID"
 
+	envWriteTimeout = "WEBHOOK_SERVER_WRITE_TIMEOUT"
+	keyWriteTimeout = "server.write_timeout"
+
 	maxOwnerIDLength = 63
 )
 
@@ -82,6 +90,7 @@ func environment() []struct {
 		{"domain_filter.exclude_filters", "WEBHOOK_EXCLUDE_DOMAIN_FILTER", nil},
 		{"server.host", "WEBHOOK_SERVER_HOST", "localhost"},
 		{"server.port", "WEBHOOK_SERVER_PORT", "8888"},
+		{keyWriteTimeout, envWriteTimeout, "150s"},
 		{"health.host", "WEBHOOK_HEALTH_HOST", "0.0.0.0"},
 		{"health.port", "WEBHOOK_HEALTH_PORT", "8080"},
 		{"logging.level", "WEBHOOK_LOGGING_LEVEL", "info"},
@@ -125,6 +134,12 @@ func Load() (*Config, error) {
 	err = viperConfig.Unmarshal(&cfg)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to unmarshal config")
+	}
+
+	cfg.Server.WriteTimeout, err = time.ParseDuration(viperConfig.GetString(keyWriteTimeout))
+	if err != nil || cfg.Server.WriteTimeout <= 0 {
+		return nil, errors.Errorf("%s must be a positive duration such as 150s, got %q",
+			envWriteTimeout, viperConfig.GetString(keyWriteTimeout))
 	}
 
 	err = validate(&cfg)

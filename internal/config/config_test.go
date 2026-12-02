@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lexfrei/external-dns-openwrt-webhook/internal/config"
 	"github.com/stretchr/testify/assert"
@@ -17,6 +18,8 @@ const (
 	envHost     = "WEBHOOK_OPENWRT_HOST"
 	envUsername = "WEBHOOK_OPENWRT_USERNAME"
 	envPassword = "WEBHOOK_OPENWRT_PASSWORD" //nolint:gosec // a variable name, not a credential
+
+	envWriteTimeout = "WEBHOOK_SERVER_WRITE_TIMEOUT"
 
 	routerURL    = "https://192.0.2.1"
 	defaultOwner = "external-dns"
@@ -49,6 +52,7 @@ func contract() []setting {
 		{"WEBHOOK_EXCLUDE_DOMAIN_FILTER", []string(nil), excluded, []string{excluded}, func(c *config.Config) any { return c.DomainFilter.ExcludeFilters }},
 		{"WEBHOOK_SERVER_HOST", "localhost", "::", nil, func(c *config.Config) any { return c.Server.Host }},
 		{"WEBHOOK_SERVER_PORT", "8888", "9888", nil, func(c *config.Config) any { return c.Server.Port }},
+		{envWriteTimeout, 150 * time.Second, "5m", 5 * time.Minute, func(c *config.Config) any { return c.Server.WriteTimeout }},
 		{"WEBHOOK_HEALTH_HOST", "0.0.0.0", "127.0.0.1", nil, func(c *config.Config) any { return c.Health.Host }},
 		{"WEBHOOK_HEALTH_PORT", "8080", "9080", nil, func(c *config.Config) any { return c.Health.Port }},
 		{"WEBHOOK_LOGGING_LEVEL", "info", "warn", nil, func(c *config.Config) any { return c.Logging.Level }},
@@ -127,6 +131,33 @@ func TestLoad_RequiredVariables(t *testing.T) {
 			_, err := config.Load()
 
 			require.ErrorContains(t, err, missing)
+		})
+	}
+}
+
+// The install examples set each external-dns client timeout to 60s; the
+// webhook must keep writing a response after the client's 120s budget, or it
+// cuts off an answer external-dns still waits for.
+//
+//nolint:paralleltest // t.Setenv cannot be combined with t.Parallel
+func TestLoad_DefaultWriteTimeoutExceedsDocumentedClientBudget(t *testing.T) {
+	setRequired(t)
+
+	cfg, err := config.Load()
+	require.NoError(t, err)
+
+	assert.Greater(t, cfg.Server.WriteTimeout, 120*time.Second)
+}
+
+func TestLoad_RejectsInvalidWriteTimeout(t *testing.T) {
+	for _, value := range []string{"soon", "300", "0s", "-1m"} {
+		t.Run(value, func(t *testing.T) {
+			setRequired(t)
+			t.Setenv(envWriteTimeout, value)
+
+			_, err := config.Load()
+
+			require.ErrorContains(t, err, envWriteTimeout)
 		})
 	}
 }

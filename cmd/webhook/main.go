@@ -36,14 +36,13 @@ const (
 	maxHeaderBytes  = 64 << 10
 	shutdownTimeout = 10 * time.Second
 
-	webhookReadTimeout  = 30 * time.Second
-	webhookWriteTimeout = 150 * time.Second
-	webhookIdleTimeout  = 120 * time.Second
-	healthReadTimeout   = 5 * time.Second
-	healthWriteTimeout  = 10 * time.Second
-	healthIdleTimeout   = 30 * time.Second
-	readHeaderTimeout   = 5 * time.Second
-	pprofTimeout        = 30 * time.Second
+	webhookReadTimeout = 30 * time.Second
+	webhookIdleTimeout = 120 * time.Second
+	healthReadTimeout  = 5 * time.Second
+	healthWriteTimeout = 10 * time.Second
+	healthIdleTimeout  = 30 * time.Second
+	readHeaderTimeout  = 5 * time.Second
+	pprofTimeout       = 30 * time.Second
 )
 
 func main() {
@@ -96,7 +95,7 @@ func newServers(
 			Handler:           middleware.Logging(webhookserver.Handler(prov, *filter)),
 			ReadTimeout:       webhookReadTimeout,
 			ReadHeaderTimeout: readHeaderTimeout,
-			WriteTimeout:      webhookWriteTimeout,
+			WriteTimeout:      cfg.Server.WriteTimeout,
 			IdleTimeout:       webhookIdleTimeout,
 			MaxHeaderBytes:    maxHeaderBytes,
 		},
