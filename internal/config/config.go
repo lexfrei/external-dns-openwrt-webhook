@@ -136,10 +136,16 @@ func Load() (*Config, error) {
 		return nil, errors.Wrap(err, "failed to unmarshal config")
 	}
 
-	cfg.Server.WriteTimeout, err = time.ParseDuration(viperConfig.GetString(keyWriteTimeout))
-	if err != nil || cfg.Server.WriteTimeout <= 0 {
-		return nil, errors.Errorf("%s must be a positive duration such as 150s, got %q",
-			envWriteTimeout, viperConfig.GetString(keyWriteTimeout))
+	rawWriteTimeout := viperConfig.GetString(keyWriteTimeout)
+
+	cfg.Server.WriteTimeout, err = time.ParseDuration(rawWriteTimeout)
+	if err == nil && cfg.Server.WriteTimeout <= 0 {
+		err = errors.Errorf("got %q", rawWriteTimeout)
+	}
+
+	if err != nil {
+		return nil, errors.Wrapf(err, "%s (%s in the config file) must be a positive duration such as 150s",
+			envWriteTimeout, keyWriteTimeout)
 	}
 
 	err = validate(&cfg)
