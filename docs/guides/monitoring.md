@@ -24,6 +24,8 @@ Health probes and metrics are served on port `8080` (`WEBHOOK_HEALTH_PORT`).
 | `external_dns_openwrt_readiness_cache_misses_total` | counter | | Readiness checks that queried the router |
 | `external_dns_openwrt_readiness_cache_age_seconds` | gauge | | Age of the cached readiness result |
 
+The counters `external_dns_openwrt_dns_operations_total` and `external_dns_openwrt_records_refused_total` expose every label value listed above at 0 from the start of the process, so `increase()` and `rate()` see the first failed batch or refused record after a start. The histograms get their series with the first batch; until then the quantile query below returns nothing, and no alert depends on them.
+
 ## Scraping
 
 With the Prometheus Operator, the external-dns chart can create the ServiceMonitor for the sidecar:
@@ -79,4 +81,44 @@ groups:
           summary: external-dns keeps asking for records the router cannot take
 ```
 
+Both rules fire on a condition that persists, not on a single event: with `for` at least as long as the `increase()` window, a single failed batch followed by successful ones usually clears before the rule fires. external-dns plans a refused record again on every sync, so a refusal recurs while its cause is there.
+
 A refused record is invisible to external-dns, which receives a success and plans the record again on every sync. The second rule surfaces it; the webhook log names the record and the reason.
+
+## End-to-end check
+
+The metrics describe what the webhook did, not what the router serves: records that vanish from the router, after a reflash or a config restore for example, do not show in them while every sync succeeds. A DNS probe against the router checks the answer clients actually get.
+
+1. Publish a canary: a Service whose `external-dns.alpha.kubernetes.io/hostname` annotation names `canary.example.com` and whose address, `192.0.2.53` here, is one that no other record or wildcard on the router answers with.
+2. Query the router for that name with the [blackbox exporter](https://github.com/prometheus/blackbox_exporter) and require that exact address in the answer:
+
+    ```yaml title="blackbox.yml"
+    modules:
+      openwrt_canary:
+        prober: dns
+        timeout: 5s
+        dns:
+          transport_protocol: udp
+          preferred_ip_protocol: ip4
+          query_name: canary.example.com
+          query_type: A
+          validate_answer_rrs:
+            fail_if_not_matches_regexp:
+              - 'canary\.example\.com\.\s+\d+\s+IN\s+A\s+192\.0\.2\.53'
+    ```
+
+    The probe target is the router, `192.0.2.1`.
+
+3. Alert when the probe fails for some minutes:
+
+    ```yaml
+    - alert: ExternalDNSOpenWrtCanaryMissing
+      expr: probe_success{job="openwrt-canary"} == 0
+      for: 10m
+      labels:
+        severity: warning
+      annotations:
+        summary: The router does not answer with the canary record
+    ```
+
+The address check is what makes the probe useful: in a real deployment the probe failed while the name resolved to a wildcard address and passed once the record existed. A probe that accepts any answer would have passed in both cases.

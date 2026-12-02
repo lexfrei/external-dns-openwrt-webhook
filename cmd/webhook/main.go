@@ -8,6 +8,7 @@ import (
 	"net/http/pprof"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -35,6 +36,8 @@ var (
 const (
 	maxHeaderBytes  = 64 << 10
 	shutdownTimeout = 10 * time.Second
+	webhookServer   = "webhook"
+	healthServer    = "health"
 
 	webhookReadTimeout = 30 * time.Second
 	webhookIdleTimeout = 120 * time.Second
@@ -78,7 +81,16 @@ func run() error {
 	client := ubus.New(cfg.OpenWrt.Host, cfg.OpenWrt.Username, cfg.OpenWrt.Password, cfg.OpenWrt.SkipTLSVerify)
 	prov := provider.New(client, cfg.OpenWrt.OwnerID, domainFilter)
 
-	return serve(newServers(cfg, prov, domainFilter, registry))
+	return serve(signalContext(), newServers(cfg, prov, domainFilter, registry), shutdownTimeout)
+}
+
+// signalContext is done at the first SIGINT or SIGTERM. A second one
+// terminates the process at once instead of waiting for the shutdown.
+func signalContext() context.Context {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	context.AfterFunc(ctx, stop)
+
+	return ctx
 }
 
 // newServers returns the HTTP servers to run, keyed by name: the webhook API,
@@ -90,7 +102,7 @@ func newServers(
 	health.HandlerFromMux(healthserver.New(prov, registry), healthMux)
 
 	servers := map[string]*http.Server{
-		"webhook": {
+		webhookServer: {
 			Addr:              net.JoinHostPort(cfg.Server.Host, cfg.Server.Port),
 			Handler:           middleware.Logging(webhookserver.Handler(prov, *filter)),
 			ReadTimeout:       webhookReadTimeout,
@@ -99,7 +111,7 @@ func newServers(
 			IdleTimeout:       webhookIdleTimeout,
 			MaxHeaderBytes:    maxHeaderBytes,
 		},
-		"health": {
+		healthServer: {
 			Addr:              net.JoinHostPort(cfg.Health.Host, cfg.Health.Port),
 			Handler:           middleware.Logging(healthMux, "/healthz", "/readyz", "/metrics"),
 			ReadTimeout:       healthReadTimeout,
@@ -133,12 +145,9 @@ func newServers(
 	return servers
 }
 
-// serve runs the servers until one fails or the process is told to stop, then
-// shuts them all down.
-func serve(servers map[string]*http.Server) error {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
+// serve runs the servers until one fails or ctx is done, then shuts them all
+// down, giving each grace to finish its requests.
+func serve(ctx context.Context, servers map[string]*http.Server, grace time.Duration) error {
 	errChan := make(chan error, len(servers))
 
 	for name, srv := range servers {
@@ -160,17 +169,33 @@ func serve(servers map[string]*http.Server) error {
 		slog.Info("received shutdown signal")
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-	defer cancel()
+	var wg sync.WaitGroup
 
 	for name, srv := range servers {
-		shutdownErr := srv.Shutdown(shutdownCtx)
-		if shutdownErr != nil {
-			slog.Error("server shutdown failed", "server", name, "error", shutdownErr)
-		}
+		wg.Go(func() {
+			shutdown(context.WithoutCancel(ctx), name, srv, grace)
+		})
 	}
 
+	wg.Wait()
+
 	return err
+}
+
+// shutdown lets the webhook server finish a request for as long as its write
+// timeout allows: external-dns exits when the connection of a request breaks.
+func shutdown(ctx context.Context, name string, srv *http.Server, grace time.Duration) {
+	if name == webhookServer {
+		grace = max(grace, srv.WriteTimeout)
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, grace)
+	defer cancel()
+
+	err := srv.Shutdown(ctx)
+	if err != nil {
+		slog.Error("server shutdown failed", "server", name, "error", err)
+	}
 }
 
 func setupLogging(cfg config.LoggingConfig) {

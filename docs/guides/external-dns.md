@@ -60,9 +60,11 @@ provider:
       httpGet:
         path: /readyz
         port: 8080
+      timeoutSeconds: 10
 
 registry: noop
 policy: sync
+terminationGracePeriodSeconds: 160
 extraArgs:
   webhook-provider-read-timeout: 60s
   webhook-provider-write-timeout: 60s

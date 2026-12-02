@@ -5,7 +5,7 @@ import (
 
 	"github.com/lexfrei/external-dns-openwrt-webhook/internal/dnsmetrics"
 	"github.com/lexfrei/external-dns-openwrt-webhook/internal/provider"
-	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/external-dns/endpoint"
@@ -15,11 +15,29 @@ import (
 const (
 	unrelatedName = "unrelated.example.com"
 	policySync    = "sync"
-	unsupported   = "unsupported"
 )
 
-func refused(reason string) float64 {
-	return testutil.ToFloat64(dnsmetrics.RecordsRefused.WithLabelValues(reason))
+func refused(t *testing.T, reason dnsmetrics.RefusalReason) float64 {
+	t.Helper()
+
+	registry := prometheus.NewRegistry()
+	dnsmetrics.Register(registry)
+
+	families, err := registry.Gather()
+	require.NoError(t, err)
+
+	for _, family := range families {
+		for _, metric := range family.GetMetric() {
+			if family.GetName() == "external_dns_openwrt_records_refused_total" &&
+				metric.GetLabel()[0].GetValue() == reason.String() {
+				return metric.GetCounter().GetValue()
+			}
+		}
+	}
+
+	require.FailNow(t, "no series for the reason", reason.String())
+
+	return 0
 }
 
 // syncWithPolicy runs one external-dns sync loop with the given policy.
@@ -55,7 +73,7 @@ func TestSync_RefusedCNAMEDoesNotBlockOtherRecords(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fake := newFakeUCI(cname(nameB, appName, owner))
 			prov := newProvider(fake)
-			before := refused("cname_conflict")
+			before := refused(t, dnsmetrics.ReasonCNAMEConflict)
 
 			for range 3 {
 				syncWithPolicy(t, prov, policy, []*endpoint.Endpoint{
@@ -70,7 +88,7 @@ func TestSync_RefusedCNAMEDoesNotBlockOtherRecords(t *testing.T) {
 			}
 
 			if name != policySync {
-				assert.Greater(t, refused("cname_conflict"), before, "the refusal is counted")
+				assert.Greater(t, refused(t, dnsmetrics.ReasonCNAMEConflict), before, "the refusal is counted")
 			}
 		})
 	}
@@ -99,18 +117,18 @@ func TestApplyChanges_RefusedRecordsDoNotBlockTheBatch(t *testing.T) {
 
 	for _, vector := range []struct {
 		record *endpoint.Endpoint
-		reason string
+		reason dnsmetrics.RefusalReason
 	}{
-		{ep("bad name.example.com", endpoint.RecordTypeA, ipv4One), unsupported},
-		{ep(appName, endpoint.RecordTypeA, ipv6One), unsupported},
-		{ep(appName, endpoint.RecordTypeTXT, "text"), unsupported},
-		{withSetIdentifier, unsupported},
-		{ep("app.example.net", endpoint.RecordTypeA, ipv4One), "domain_filter"},
-		{ep(nameA, endpoint.RecordTypeCNAME, nameA), "cname_conflict"},
+		{ep("bad name.example.com", endpoint.RecordTypeA, ipv4One), dnsmetrics.ReasonUnsupported},
+		{ep(appName, endpoint.RecordTypeA, ipv6One), dnsmetrics.ReasonUnsupported},
+		{ep(appName, endpoint.RecordTypeTXT, "text"), dnsmetrics.ReasonUnsupported},
+		{withSetIdentifier, dnsmetrics.ReasonUnsupported},
+		{ep("app.example.net", endpoint.RecordTypeA, ipv4One), dnsmetrics.ReasonDomainFilter},
+		{ep(nameA, endpoint.RecordTypeCNAME, nameA), dnsmetrics.ReasonCNAMEConflict},
 	} {
 		t.Run(vector.record.DNSName+" "+vector.record.RecordType, func(t *testing.T) {
 			fake := newFakeUCI()
-			before := refused(vector.reason)
+			before := refused(t, vector.reason)
 
 			err := newProvider(fake, "example.com").ApplyChanges(t.Context(), &plan.Changes{Create: []*endpoint.Endpoint{
 				vector.record, ep(unrelatedName, endpoint.RecordTypeA, ipv4One),
@@ -118,7 +136,7 @@ func TestApplyChanges_RefusedRecordsDoNotBlockTheBatch(t *testing.T) {
 
 			require.NoError(t, err)
 			assert.Equal(t, []string{"domain " + unrelatedName + " " + ipv4One}, fake.owned(owner))
-			assert.InDelta(t, before+1, refused(vector.reason), 0)
+			assert.InDelta(t, before+1, refused(t, vector.reason), 0)
 		})
 	}
 }

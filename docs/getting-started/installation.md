@@ -46,9 +46,11 @@ provider:
         port: 8080
       initialDelaySeconds: 10
       periodSeconds: 10
+      timeoutSeconds: 10
 
 registry: noop
 policy: sync
+terminationGracePeriodSeconds: 160
 extraArgs:
   webhook-provider-read-timeout: 60s
   webhook-provider-write-timeout: 60s
@@ -60,6 +62,10 @@ domainFilters:
 ```
 
 `registry: noop` is required. The webhook records ownership on the router itself, and the router cannot store the TXT records the default registry relies on. Do not set `txtOwnerId` or `txtPrefix`.
+
+The readiness probe's `timeoutSeconds` stays above the 8 seconds a readiness check may take when its cached result has expired; the chart's default of 5 seconds would fail the probe while the check is still running. `/healthz` answers at once, so the liveness probe keeps the chart default.
+
+`terminationGracePeriodSeconds` lets the webhook finish a request in flight when the kubelet stops its container. The webhook waits up to `WEBHOOK_SERVER_WRITE_TIMEOUT` (150s by default) for that request before it exits, and the kubelet kills the container `terminationGracePeriodSeconds` after the stop signal, 30 seconds unless set, so keep it above the write timeout. See [external-dns restarts over and over](../guides/troubleshooting.md#external-dns-restarts-over-and-over).
 
 A stock router serves HTTPS with a self-signed certificate. Either add `WEBHOOK_OPENWRT_SKIP_TLS_VERIFY: "true"` or make the certificate verifiable, see [TLS](../configuration/openwrt.md#tls).
 
@@ -82,6 +88,8 @@ kubectl logs --namespace external-dns-openwrt deployment/external-dns-openwrt --
 ```
 
 The pod becomes ready only after the webhook has read the records from the router, so a ready pod means the login and the ACL work.
+
+The `external-dns` container may restart once when the pod first starts. See [external-dns restarts once at start](../guides/troubleshooting.md#external-dns-restarts-once-at-start).
 
 ## Images
 

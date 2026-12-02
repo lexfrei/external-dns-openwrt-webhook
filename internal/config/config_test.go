@@ -149,8 +149,15 @@ func TestLoad_DefaultWriteTimeoutExceedsDocumentedClientBudget(t *testing.T) {
 	assert.Greater(t, cfg.Server.WriteTimeout, 120*time.Second)
 }
 
+// The value may come from the environment or the config file, so the error
+// names both, and keeps the parse error that says what is wrong with it.
 func TestLoad_RejectsInvalidWriteTimeout(t *testing.T) {
-	for _, value := range []string{"soon", "300", "0s", "-1m"} {
+	for value, cause := range map[string]string{
+		"soon": `invalid duration "soon"`,
+		"300":  `missing unit in duration "300"`,
+		"0s":   `got "0s"`,
+		"-1m":  `got "-1m"`,
+	} {
 		t.Run(value, func(t *testing.T) {
 			setRequired(t)
 			t.Setenv(envWriteTimeout, value)
@@ -158,6 +165,8 @@ func TestLoad_RejectsInvalidWriteTimeout(t *testing.T) {
 			_, err := config.Load()
 
 			require.ErrorContains(t, err, envWriteTimeout)
+			require.ErrorContains(t, err, "server.write_timeout")
+			require.ErrorContains(t, err, cause)
 		})
 	}
 }

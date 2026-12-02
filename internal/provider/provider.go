@@ -180,10 +180,10 @@ func parseSection(options map[string]any) (record, bool) {
 //
 // ApplyChanges is the one place that decides what reaches the router; see
 // admit. One record it refuses never blocks the others: the record is left
-// out of the batch, logged and counted in RecordsRefused, and the rest is
-// committed together. An error fails the whole batch only when the router
-// or the session does. TestApplyChanges_RefusedRecordsDoNotBlockTheBatch
-// pins this.
+// out of the batch, logged and counted by dnsmetrics.CountRefusal, and the
+// rest is committed together. An error fails the whole batch only when the
+// router or the session does.
+// TestApplyChanges_RefusedRecordsDoNotBlockTheBatch pins this.
 func (p *Provider) ApplyChanges(ctx context.Context, changes *plan.Changes) error {
 	err := ValidateChanges(changes)
 	if err != nil {
@@ -202,7 +202,7 @@ func (p *Provider) ApplyChanges(ctx context.Context, changes *plan.Changes) erro
 	defer p.mu.Unlock()
 
 	start := time.Now()
-	status := "success"
+	status := dnsmetrics.StatusSuccess
 
 	// A batch that would stage nothing, such as one whose only record is
 	// refused on every sync, needs no session of its own and no apply.
@@ -224,11 +224,11 @@ func (p *Provider) ApplyChanges(ctx context.Context, changes *plan.Changes) erro
 	}
 
 	if err != nil {
-		status = "error"
+		status = dnsmetrics.StatusError
 	}
 
-	dnsmetrics.DNSOperationsTotal.WithLabelValues("apply", status).Inc()
-	dnsmetrics.DNSOperationDuration.WithLabelValues("apply").Observe(time.Since(start).Seconds())
+	dnsmetrics.DNSOperationsTotal.WithLabelValues(dnsmetrics.OperationApply, status).Inc()
+	dnsmetrics.DNSOperationDuration.WithLabelValues(dnsmetrics.OperationApply).Observe(time.Since(start).Seconds())
 
 	return err
 }
@@ -261,10 +261,14 @@ func sectionsToCreate(endpoints []*endpoint.Endpoint, ownerID string) []newSecti
 }
 
 // refuse logs and counts a record the provider leaves out.
-func refuse(ctx context.Context, endp *endpoint.Endpoint, reason, detail string) {
+func refuse(ctx context.Context, endp *endpoint.Endpoint, reason dnsmetrics.RefusalReason, detail string) {
 	slog.WarnContext(ctx, "refusing record", "name", endp.DNSName, "type", endp.RecordType,
-		"targets", strings.Join(endp.Targets, ","), "reason", reason, "detail", detail)
-	dnsmetrics.RecordsRefused.WithLabelValues(reason).Inc()
+		"targets", strings.Join(endp.Targets, ","), "reason", reason.String(), "detail", detail)
+
+	err := dnsmetrics.CountRefusal(reason)
+	if err != nil {
+		slog.ErrorContext(ctx, "refusal not counted", "name", endp.DNSName, "error", err)
+	}
 }
 
 // supported reports whether dnsmasq can serve the endpoint from a domain or
@@ -372,8 +376,9 @@ func logRefusals(ctx context.Context, refused []refusal) {
 
 // refusal is a record ApplyChanges leaves out, and why.
 type refusal struct {
-	endp           *endpoint.Endpoint
-	reason, detail string
+	endp   *endpoint.Endpoint
+	reason dnsmetrics.RefusalReason
+	detail string
 }
 
 // admit decides what the batch writes: the creations it accepts, in batch
@@ -437,7 +442,7 @@ func (p *Provider) admitCreates(sections []cnameSection, toCreate []*endpoint.En
 		default:
 			reason := cnameConflict(sections, endp.DNSName, endp.Targets[0])
 			if reason != "" {
-				refused = append(refused, refusal{endp, "cname_conflict", reason + ", and dnsmasq would not start"})
+				refused = append(refused, refusal{endp, dnsmetrics.ReasonCNAMEConflict, reason + ", and dnsmasq would not start"})
 
 				continue
 			}
@@ -455,9 +460,9 @@ func (p *Provider) admitCreates(sections []cnameSection, toCreate []*endpoint.En
 func (p *Provider) staticRefusal(endp *endpoint.Endpoint) *refusal {
 	switch {
 	case !supported(endp):
-		return &refusal{endp, "unsupported", "dnsmasq cannot serve it from a domain or cname section"}
+		return &refusal{endp, dnsmetrics.ReasonUnsupported, "dnsmasq cannot serve it from a domain or cname section"}
 	case !p.filter.Match(endp.DNSName):
-		return &refusal{endp, "domain_filter", "the name is outside the domain filter"}
+		return &refusal{endp, dnsmetrics.ReasonDomainFilter, "the name is outside the domain filter"}
 	default:
 		return nil
 	}

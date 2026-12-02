@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/lexfrei/external-dns-openwrt-webhook/internal/dnsmetrics"
+
 	"github.com/stretchr/testify/assert"
 	"sigs.k8s.io/external-dns/endpoint"
 	"sigs.k8s.io/external-dns/plan"
@@ -114,12 +116,12 @@ func TestScenario_PermanentlyRefusedCNAME(t *testing.T) {
 			}
 
 			for sync := range 3 {
-				before := refused("cname_conflict")
+				before := refused(t, dnsmetrics.ReasonCNAMEConflict)
 				changes := syncWithPolicy(t, prov, policy, desired())
 				t.Logf("sync %d: %s", sync, describe(changes))
 
 				assert.Empty(t, changes.Delete, "sync %d deletes", sync)
-				assert.InDelta(t, before+1, refused("cname_conflict"), 0, "one refusal per sync")
+				assert.InDelta(t, before+1, refused(t, dnsmetrics.ReasonCNAMEConflict), 0, "one refusal per sync")
 				assert.Empty(t, cnamesFor(fake, nameA))
 				assert.ElementsMatch(t, []string{"domain " + unrelatedName + " " + ipv4One, "domain kept.example.com " + ipv4Two}, fake.owned(owner))
 			}

@@ -1,13 +1,16 @@
 package ubus_test
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/lexfrei/external-dns-openwrt-webhook/internal/ubus"
 	"github.com/stretchr/testify/assert"
@@ -327,4 +330,50 @@ func TestCall_RejectsMalformedReplies(t *testing.T) {
 			require.Error(t, client.Call(t.Context(), "uci", "get", dhcpConfig, nil))
 		})
 	}
+}
+
+// A caller waiting for the client gives up when its own context does, not
+// when the call ahead of it finishes; the readiness check depends on this.
+func TestCall_WaitingForTheClientHonoursTheContext(t *testing.T) {
+	t.Parallel()
+
+	var requests atomic.Int32
+
+	arrived := make(chan struct{})
+	release := make(chan struct{})
+
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		if requests.Add(1) == 1 {
+			close(arrived)
+		}
+
+		<-release
+	}))
+	t.Cleanup(server.Close)
+
+	client := ubus.New(server.URL, testUser, testPassword, false)
+
+	go func() {
+		_ = client.Call(t.Context(), "uci", "get", dhcpConfig, nil)
+	}()
+
+	<-arrived
+
+	timer := time.AfterFunc(3*time.Second, func() { close(release) })
+
+	t.Cleanup(func() {
+		if timer.Stop() {
+			close(release)
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	err := client.Call(ctx, "uci", "get", dhcpConfig, nil)
+
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Less(t, time.Since(start), time.Second)
+	assert.Equal(t, int32(1), requests.Load(), "the second call reached the router while the first held the client")
 }

@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/cockroachdb/errors"
@@ -56,7 +55,9 @@ type Client struct {
 	password string
 	http     *http.Client
 
-	mu      sync.Mutex
+	// lock is a mutex that a waiter can give up on: it holds one token while
+	// a call owns session.
+	lock    chan struct{}
 	session string
 }
 
@@ -73,6 +74,7 @@ func New(baseURL, username, password string, skipTLSVerify bool) *Client {
 		username: username,
 		password: password,
 		http:     &http.Client{Transport: transport, Timeout: requestTimeout},
+		lock:     make(chan struct{}, 1),
 	}
 }
 
@@ -86,8 +88,13 @@ type Caller interface {
 // denies the call, Call logs in again once and repeats it, because an expired
 // session and a missing ACL look the same.
 func (c *Client) Call(ctx context.Context, object, method string, args, out any) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	select {
+	case c.lock <- struct{}{}:
+	case <-ctx.Done():
+		return errors.Wrap(ctx.Err(), "waiting for the ubus client")
+	}
+
+	defer func() { <-c.lock }()
 
 	if c.session == "" {
 		session, err := c.login(ctx, 0)
