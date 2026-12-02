@@ -49,6 +49,7 @@ provider:
 
 registry: noop
 policy: sync
+terminationGracePeriodSeconds: 160
 extraArgs:
   webhook-provider-read-timeout: 60s
   webhook-provider-write-timeout: 60s
@@ -60,6 +61,8 @@ domainFilters:
 ```
 
 `registry: noop` is required. The webhook records ownership on the router itself, and the router cannot store the TXT records the default registry relies on. Do not set `txtOwnerId` or `txtPrefix`.
+
+`terminationGracePeriodSeconds` lets the webhook finish a request in flight when the kubelet stops its container. The webhook waits up to `WEBHOOK_SERVER_WRITE_TIMEOUT` (150s by default) for that request before it exits, and the kubelet kills the container `terminationGracePeriodSeconds` after the stop signal, 30 seconds unless set, so keep it above the write timeout. See [external-dns restarts over and over](../guides/troubleshooting.md#external-dns-restarts-over-and-over).
 
 A stock router serves HTTPS with a self-signed certificate. Either add `WEBHOOK_OPENWRT_SKIP_TLS_VERIFY: "true"` or make the certificate verifiable, see [TLS](../configuration/openwrt.md#tls).
 

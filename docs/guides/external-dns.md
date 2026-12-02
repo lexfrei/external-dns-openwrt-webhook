@@ -63,6 +63,7 @@ provider:
 
 registry: noop
 policy: sync
+terminationGracePeriodSeconds: 160
 extraArgs:
   webhook-provider-read-timeout: 60s
   webhook-provider-write-timeout: 60s

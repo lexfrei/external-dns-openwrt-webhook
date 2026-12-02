@@ -15,8 +15,6 @@ import (
 	"sigs.k8s.io/external-dns/endpoint"
 )
 
-// The configured write timeout applies to the webhook API only; health
-// probes keep their own short budget.
 func TestNewServers_WriteTimeoutFromConfig(t *testing.T) {
 	t.Parallel()
 
