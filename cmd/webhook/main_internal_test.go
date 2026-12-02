@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/lexfrei/external-dns-openwrt-webhook/internal/config"
+	"github.com/lexfrei/external-dns-openwrt-webhook/internal/healthserver"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/external-dns/endpoint"
@@ -22,6 +23,12 @@ func TestNewServers_WriteTimeoutFromConfig(t *testing.T) {
 
 	require.Equal(t, 7*time.Minute, servers["webhook"].WriteTimeout)
 	require.Equal(t, healthWriteTimeout, servers["health"].WriteTimeout)
+}
+
+func TestNewServers_ReadinessCheckEndsBeforeHealthWriteTimeout(t *testing.T) {
+	t.Parallel()
+
+	require.GreaterOrEqual(t, healthWriteTimeout-healthserver.ReadinessCheckTimeout, time.Second)
 }
 
 func testServers(host string) map[string]*http.Server {

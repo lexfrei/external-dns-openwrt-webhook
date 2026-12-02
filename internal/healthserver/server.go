@@ -22,10 +22,12 @@ type readinessCache struct {
 	mu        sync.RWMutex
 }
 
-const (
-	readinessCacheTTL     = 30 * time.Second
-	readinessCheckTimeout = 10 * time.Second
-)
+const readinessCacheTTL = 30 * time.Second
+
+// ReadinessCheckTimeout bounds one readiness check. It stays under the
+// health server's write timeout, so that a check that runs out of time can
+// still answer the probe.
+const ReadinessCheckTimeout = 8 * time.Second
 
 // Server serves liveness, readiness and metrics.
 type Server struct {
@@ -103,7 +105,7 @@ func (s *Server) getCachedReadiness() (bool, bool) {
 // checkProviderReadiness does not cache a check that was cut short: it says
 // nothing about the router.
 func (s *Server) checkProviderReadiness(ctx context.Context) bool {
-	ctx, cancel := context.WithTimeout(ctx, readinessCheckTimeout)
+	ctx, cancel := context.WithTimeout(ctx, ReadinessCheckTimeout)
 	defer cancel()
 
 	_, err := s.provider.Records(ctx)

@@ -150,7 +150,7 @@ func TestReadiness_TimedOutCheckIsNotCached(t *testing.T) {
 		start := time.Now()
 
 		assert.Equal(t, http.StatusServiceUnavailable, probe(t.Context(), server))
-		assert.Equal(t, 10*time.Second, time.Since(start), "the check's own timeout")
+		assert.Equal(t, healthserver.ReadinessCheckTimeout, time.Since(start), "the check's own timeout")
 		assert.Equal(t, http.StatusOK, probe(t.Context(), server))
 		assert.Equal(t, int32(2), prov.calls.Load())
 	})
