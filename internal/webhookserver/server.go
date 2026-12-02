@@ -24,6 +24,12 @@ import (
 // timeout, 15 seconds by default, and caps bodies at 32 MiB; requests here
 // are capped lower, at maxRequestBodySize. The TestExternalDNSContract tests
 // pin all of it with the external-dns client itself.
+//
+// The bodies are encoded with the v1 encoding/json API on purpose: the
+// endpoint and plan types carry tags and Marshaler methods written for it,
+// and v2 defaults would write "recordTTL":0 and [] for nil slices and
+// silently drop keys sent in another case. The contract tests use one JSON
+// package on both sides, so the TestGolden tests pin the bytes as well.
 const (
 	mediaType = "application/external.dns.webhook+json;version=1"
 

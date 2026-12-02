@@ -1,0 +1,1 @@
+{"Create":[{"DNSName":"app.example.com","Targets":["192.0.2.10"],"RecordType":"A","recordttl":300,"future":{"field":1}}],"updateOLD":[],"Delete":[{"dnsname":"old.example.com","targets":["192.0.2.11"],"recordtype":"A"}],"future":true}

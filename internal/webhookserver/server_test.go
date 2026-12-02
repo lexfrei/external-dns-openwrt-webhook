@@ -20,9 +20,10 @@ import (
 const mediaType = "application/external.dns.webhook+json;version=1"
 
 const (
-	ipv4One = "192.0.2.10"
-	ipv4Two = "192.0.2.11"
-	appName = "app.example.com"
+	ipv4One   = "192.0.2.10"
+	ipv4Two   = "192.0.2.11"
+	appName   = "app.example.com"
+	aliasName = "alias.example.com"
 )
 
 type fakeProvider struct {
@@ -75,7 +76,7 @@ func do(t *testing.T, prov *fakeProvider, method, path string, body any) *httpte
 func sampleEndpoints() []*endpoint.Endpoint {
 	return []*endpoint.Endpoint{
 		{DNSName: appName, RecordType: endpoint.RecordTypeA, Targets: endpoint.Targets{ipv4One, ipv4Two}},
-		{DNSName: "alias.example.com", RecordType: endpoint.RecordTypeCNAME, Targets: endpoint.Targets{appName}},
+		{DNSName: aliasName, RecordType: endpoint.RecordTypeCNAME, Targets: endpoint.Targets{appName}},
 	}
 }
 
