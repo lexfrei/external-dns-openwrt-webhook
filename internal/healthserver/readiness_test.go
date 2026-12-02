@@ -7,6 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/lexfrei/external-dns-openwrt-webhook/internal/healthserver"
 	"github.com/prometheus/client_golang/prometheus"
@@ -83,22 +85,73 @@ func TestReadiness_CancelledProbeDoesNotDecideForOthers(t *testing.T) {
 	assert.Equal(t, int32(1), prov.calls.Load())
 }
 
-// A check that ran out of time says nothing about the router and must not be
-// cached as "not ready".
+// The verdict is cached for 30 seconds of the bubble's fake clock, so probes
+// in that window do not reach the router.
+func TestReadiness_CachesTheVerdictFor30Seconds(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		prov := &routerProvider{answer: func(context.Context) error { return nil }}
+		server := healthserver.New(prov, prometheus.NewRegistry())
+
+		assert.Equal(t, http.StatusOK, probe(t.Context(), server))
+
+		synctest.Sleep(29 * time.Second)
+		assert.Equal(t, http.StatusOK, probe(t.Context(), server))
+		assert.Equal(t, int32(1), prov.calls.Load(), "within the TTL")
+
+		synctest.Sleep(2 * time.Second)
+		assert.Equal(t, http.StatusOK, probe(t.Context(), server))
+		assert.Equal(t, int32(2), prov.calls.Load(), "after the TTL")
+	})
+}
+
+// Probes that arrive together share one check of the router.
+func TestReadiness_ConcurrentProbesShareOneCheck(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		prov := &routerProvider{answer: func(context.Context) error {
+			time.Sleep(time.Second)
+
+			return nil
+		}}
+		server := healthserver.New(prov, prometheus.NewRegistry())
+
+		var wg sync.WaitGroup
+
+		for range 20 {
+			wg.Go(func() { assert.Equal(t, http.StatusOK, probe(t.Context(), server)) })
+		}
+
+		wg.Wait()
+		assert.Equal(t, int32(1), prov.calls.Load())
+	})
+}
+
+// A check that runs out of its own time says nothing about the router: the
+// probe answers not ready, and the next probe checks again.
 func TestReadiness_TimedOutCheckIsNotCached(t *testing.T) {
 	t.Parallel()
 
-	prov := &routerProvider{}
-	prov.answer = func(context.Context) error {
-		if prov.calls.Load() == 1 {
-			return context.DeadlineExceeded
+	synctest.Test(t, func(t *testing.T) {
+		prov := &routerProvider{}
+		prov.answer = func(ctx context.Context) error {
+			if prov.calls.Load() == 1 {
+				<-ctx.Done()
+
+				return ctx.Err()
+			}
+
+			return nil
 		}
+		server := healthserver.New(prov, prometheus.NewRegistry())
 
-		return nil
-	}
-	server := healthserver.New(prov, prometheus.NewRegistry())
+		start := time.Now()
 
-	assert.Equal(t, http.StatusServiceUnavailable, probe(t.Context(), server))
-	assert.Equal(t, http.StatusOK, probe(t.Context(), server))
-	assert.Equal(t, int32(2), prov.calls.Load())
+		assert.Equal(t, http.StatusServiceUnavailable, probe(t.Context(), server))
+		assert.Equal(t, 10*time.Second, time.Since(start), "the check's own timeout")
+		assert.Equal(t, http.StatusOK, probe(t.Context(), server))
+		assert.Equal(t, int32(2), prov.calls.Load())
+	})
 }
