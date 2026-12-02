@@ -104,6 +104,14 @@ paths:
         '204':
           description: |
             Changes were accepted.
+        '400':
+          description: |
+            The body is not one JSON document of the expected shape, or it
+            contains a null entry. external-dns does not retry this answer.
+        '413':
+          description: |
+            The body is larger than the webhook's request limit.
+            external-dns does not retry this answer.
         '500':
           description: |
             Changes were not accepted.
@@ -146,6 +154,14 @@ paths:
                   recordType: 'A'
                   targets:
                     - "1.2.3.4"
+        '400':
+          description: |
+            The body is not one JSON document of the expected shape, or it
+            contains a null entry. external-dns does not retry this answer.
+        '413':
+          description: |
+            The body is larger than the webhook's request limit.
+            external-dns does not retry this answer.
         '500':
           description: |
             Adjustments were not accepted.
