@@ -81,8 +81,11 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REF_NAME" == v* ]]; then
-            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-            echo "alias=latest" >> "$GITHUB_OUTPUT"
+            version="${GITHUB_REF_NAME#v}"
+            alias="$(mike list --json | jq --raw-output '.[].version' \
+              | bash .github/scripts/docs-release-alias.sh "${version}")"
+            echo "version=${version}" >> "$GITHUB_OUTPUT"
+            echo "alias=${alias}" >> "$GITHUB_OUTPUT"
           elif [[ "${EVENT_NAME}" == "workflow_dispatch" && "${INPUT_VERSION}" != "dev" ]]; then
             echo "version=${INPUT_VERSION}" >> "$GITHUB_OUTPUT"
             echo "alias=${INPUT_ALIAS}" >> "$GITHUB_OUTPUT"

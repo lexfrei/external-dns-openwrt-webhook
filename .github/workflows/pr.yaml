@@ -159,6 +159,9 @@ jobs:
       - name: Test the PR label mapping
         run: node --test .github/scripts/pr-labels.test.js
 
+      - name: Test the docs release alias rule
+        run: .github/scripts/docs-release-alias.test.sh
+
       - name: Run actionlint (workflows)
         run: actionlint -color
 

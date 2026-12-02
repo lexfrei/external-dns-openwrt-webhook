@@ -86,7 +86,7 @@ python3 -m venv .venv
 .venv/bin/mkdocs serve
 ```
 
-The `Documentation` workflow deploys GitHub Pages only from `master`, so the `github-pages` environment must allow deployments from `master`; tags need no policy there. A release tag builds its version into the `gh-pages` branch and dispatches a run on `master` to publish it, because Pages does not serve a deployment made from a tag for a commit it has already deployed.
+The `Documentation` workflow deploys GitHub Pages only from `master`, so the `github-pages` environment must allow deployments from `master`; tags need no policy there. A release tag builds its version into the `gh-pages` branch and dispatches a run on `master` to publish it, because Pages does not serve a deployment made from a tag for a commit it has already deployed. A release takes the `latest` alias, the default version of the site, only when no published release is newer; a pre-release (`v1.0.0-rc1`) is published under its own version without an alias.
 
 ## Generated code
 
