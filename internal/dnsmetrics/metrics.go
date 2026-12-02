@@ -54,6 +54,17 @@ var (
 		[]string{"change_type"}, // change_type: create/update/delete
 	)
 
+	// RecordsRefused counts records the provider would not write, by reason:
+	// unsupported, domain_filter or cname_conflict.
+	RecordsRefused = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "records_refused_total",
+			Help:      "Records the provider left out instead of writing them, by reason",
+		},
+		[]string{"reason"},
+	)
+
 	ReadinessCacheHits = prometheus.NewCounter(
 		prometheus.CounterOpts{
 			Namespace: namespace,
@@ -85,6 +96,7 @@ func Register(registry *prometheus.Registry) {
 		DNSOperationDuration,
 		DNSRecordsManaged,
 		DNSChangesApplied,
+		RecordsRefused,
 		ReadinessCacheHits,
 		ReadinessCacheMisses,
 		ReadinessCacheAge,

@@ -19,6 +19,7 @@ Health probes and metrics are served on port `8080` (`WEBHOOK_HEALTH_PORT`).
 | `external_dns_openwrt_dns_operation_duration_seconds` | histogram | `operation` (`apply`) | Time to stage and commit a batch |
 | `external_dns_openwrt_dns_changes_applied` | histogram | `change_type` (`create`, `update`, `delete`) | Number of changes per batch |
 | `external_dns_openwrt_dns_records_managed` | gauge | `record_type` | Managed records by type, counted per target |
+| `external_dns_openwrt_records_refused_total` | counter | `reason` (`unsupported`, `domain_filter`, `cname_conflict`) | Records the webhook left out instead of writing, counted each time it does |
 | `external_dns_openwrt_readiness_cache_hits_total` | counter | | Readiness checks answered from the cache |
 | `external_dns_openwrt_readiness_cache_misses_total` | counter | | Readiness checks that queried the router |
 | `external_dns_openwrt_readiness_cache_age_seconds` | gauge | | Age of the cached readiness result |

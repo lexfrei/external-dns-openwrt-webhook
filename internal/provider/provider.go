@@ -167,15 +167,18 @@ func parseSection(options map[string]any) (record, bool) {
 // commits nothing: rpcd keeps staged changes in the session, and the provider
 // reverts them, or they are gone with a lost session.
 // TestApplyChanges_SessionLostMidBatchFailsWithNothingCommitted pins this.
+//
+// ApplyChanges is the one place that decides what reaches the router; see
+// admit. One record it refuses never blocks the others: the record is left
+// out of the batch, logged and counted in RecordsRefused, and the rest is
+// committed. An error fails the whole batch only when the router or the
+// session does. TestApplyChanges_RefusedRecordsDoNotBlockTheBatch pins this.
 func (p *Provider) ApplyChanges(ctx context.Context, changes *plan.Changes) error {
 	dnsmetrics.DNSChangesApplied.WithLabelValues("create").Observe(float64(len(changes.Create)))
 	dnsmetrics.DNSChangesApplied.WithLabelValues("update").Observe(float64(len(changes.UpdateNew)))
 	dnsmetrics.DNSChangesApplied.WithLabelValues("delete").Observe(float64(len(changes.Delete)))
 
-	toDelete := slices.Concat(changes.Delete, changes.UpdateOld)
-	toCreate := slices.Concat(changes.UpdateNew, changes.Create)
-
-	if len(toDelete)+len(toCreate) == 0 {
+	if len(changes.Create)+len(changes.UpdateNew)+len(changes.UpdateOld)+len(changes.Delete) == 0 {
 		return nil
 	}
 
@@ -187,7 +190,7 @@ func (p *Provider) ApplyChanges(ctx context.Context, changes *plan.Changes) erro
 
 	session, err := p.client.Session(ctx)
 	if err == nil {
-		err = p.stageAndApply(ctx, session, toDelete, toCreate)
+		err = p.stageAndApply(ctx, session, changes)
 		if err != nil {
 			revert(ctx, session)
 		}
@@ -208,14 +211,10 @@ type newSection struct {
 	values      map[string]string
 }
 
-func sectionsToCreate(endpoints []*endpoint.Endpoint, ownerID string) ([]newSection, error) {
+func sectionsToCreate(endpoints []*endpoint.Endpoint, ownerID string) []newSection {
 	var sections []newSection
 
 	for _, endp := range endpoints {
-		if !supported(endp) {
-			return nil, errors.Errorf("unsupported record %s %s with %d targets", endp.RecordType, endp.DNSName, len(endp.Targets))
-		}
-
 		for _, target := range endp.Targets {
 			if endp.RecordType == endpoint.RecordTypeCNAME {
 				sections = append(sections, newSection{typeCNAME, map[string]string{
@@ -231,7 +230,14 @@ func sectionsToCreate(endpoints []*endpoint.Endpoint, ownerID string) ([]newSect
 		}
 	}
 
-	return sections, nil
+	return sections
+}
+
+// refuse logs and counts a record the provider leaves out.
+func refuse(ctx context.Context, endp *endpoint.Endpoint, reason, detail string) {
+	slog.WarnContext(ctx, "refusing record", "name", endp.DNSName, "type", endp.RecordType,
+		"targets", strings.Join(endp.Targets, ","), "reason", reason, "detail", detail)
+	dnsmetrics.RecordsRefused.WithLabelValues(reason).Inc()
 }
 
 // supported reports whether dnsmasq can serve the endpoint from a domain or
@@ -266,7 +272,7 @@ func supported(endp *endpoint.Endpoint) bool {
 // which external-dns uses in names such as _acme-challenge: dot-separated
 // labels of 1 to 63 ASCII letters, digits, "-" or "_", none starting or
 // ending with "-", 253 characters in all, and an optional trailing dot.
-// TestApplyChanges_RejectsNamesThatAreNotHostnames pins it.
+// TestApplyChanges_LeavesOutNamesThatAreNotHostnames pins it.
 func isHostname(name string) bool {
 	name = normalize(name)
 	if name == "" || len(name) > maxHostnameLength {
@@ -301,29 +307,122 @@ func normalize(name string) string {
 // provider-specific properties and the trailing dot of a CNAME target.
 // external-dns compares these with what Records returns, so a value Records
 // cannot return would make it plan the same update on every sync.
-// TestSyncConverges pins this.
+// TestSyncConverges pins this. It decides from each endpoint alone: what the
+// router holds and which of several endpoints for one name the planner keeps
+// are known only to ApplyChanges.
 func (p *Provider) AdjustEndpoints(ctx context.Context, endpoints []*endpoint.Endpoint) ([]*endpoint.Endpoint, error) {
-	adjusted := make([]*endpoint.Endpoint, 0, len(endpoints))
-
-	for _, endp := range endpoints {
-		if !supported(endp) || !p.filter.Match(endp.DNSName) {
-			slog.WarnContext(ctx, "skipping record the router cannot serve or the domain filter excludes",
-				"name", endp.DNSName, "type", endp.RecordType, "targets", len(endp.Targets))
-
-			continue
+	adjusted := slices.DeleteFunc(slices.Clone(endpoints), func(endp *endpoint.Endpoint) bool {
+		refused := p.staticRefusal(endp)
+		if refused != nil {
+			refuse(ctx, endp, refused.reason, refused.detail)
 		}
 
+		return refused != nil
+	})
+
+	for _, endp := range adjusted {
 		endp.RecordTTL = 0
 		endp.ProviderSpecific = nil
 
 		if endp.RecordType == endpoint.RecordTypeCNAME {
 			endp.Targets = endpoint.Targets{normalize(endp.Targets[0])}
 		}
-
-		adjusted = append(adjusted, endp)
 	}
 
 	return adjusted, nil
+}
+
+// refusal is a record ApplyChanges leaves out, and why.
+type refusal struct {
+	endp           *endpoint.Endpoint
+	reason, detail string
+}
+
+// admit decides what the batch writes: the creations it accepts, in batch
+// order, and the owned sections it deletes. A record it refuses is left out,
+// and so is the deletion of its old version when it was the new half of an
+// update: an update never loses the old record without writing the new one.
+// Plain deletions are always performed. Among created CNAMEs that conflict
+// with each other, the first in batch order (UpdateNew, then Create) wins.
+// Refusing an update keeps its old section, which can make a later CNAME
+// conflict with it, so admit repeats until the refusals stop changing.
+func (p *Provider) admit(current map[string]map[string]any, changes *plan.Changes) ([]*endpoint.Endpoint, []record, []refusal) {
+	// The UpdateNew endpoints refused so far; their UpdateOld halves stay.
+	kept := map[string]bool{}
+	key := func(endp *endpoint.Endpoint) string { return nameKey(endp.DNSName) + " " + endp.RecordType }
+
+	for {
+		deleted := slices.DeleteFunc(p.owned(current), func(rec record) bool {
+			matches := func(endp *endpoint.Endpoint) bool {
+				return normalize(endp.DNSName) == rec.name && endp.RecordType == rec.recordType
+			}
+
+			return !slices.ContainsFunc(changes.Delete, matches) &&
+				!slices.ContainsFunc(changes.UpdateOld, func(endp *endpoint.Endpoint) bool {
+					return matches(endp) && !kept[key(endp)]
+				})
+		})
+
+		creates, refused := p.admitCreates(keptCNAMEs(current, deleted), slices.Concat(changes.UpdateNew, changes.Create))
+
+		changed := false
+
+		for _, refusal := range refused {
+			if slices.Contains(changes.UpdateNew, refusal.endp) && !kept[key(refusal.endp)] {
+				kept[key(refusal.endp)] = true
+				changed = true
+			}
+		}
+
+		if !changed {
+			return creates, deleted, refused
+		}
+	}
+}
+
+// admitCreates accepts each creation that the router can take next to the
+// remaining sections and the creations accepted before it.
+func (p *Provider) admitCreates(sections []cnameSection, toCreate []*endpoint.Endpoint) ([]*endpoint.Endpoint, []refusal) {
+	var (
+		accepted []*endpoint.Endpoint
+		refused  []refusal
+	)
+
+	for _, endp := range toCreate {
+		static := p.staticRefusal(endp)
+
+		switch {
+		case static != nil:
+			refused = append(refused, *static)
+		case endp.RecordType != endpoint.RecordTypeCNAME:
+			accepted = append(accepted, endp)
+		default:
+			reason := cnameConflict(sections, endp.DNSName, endp.Targets[0])
+			if reason != "" {
+				refused = append(refused, refusal{endp, "cname_conflict", reason + ", and dnsmasq would not start"})
+
+				continue
+			}
+
+			accepted = append(accepted, endp)
+			sections = append(sections, cnameSection{aliases: []string{endp.DNSName}, targets: []string{endp.Targets[0]}})
+		}
+	}
+
+	return accepted, refused
+}
+
+// staticRefusal decides what can be decided from the endpoint alone; it is
+// the only check AdjustEndpoints makes, and admitCreates makes it again.
+func (p *Provider) staticRefusal(endp *endpoint.Endpoint) *refusal {
+	switch {
+	case !supported(endp):
+		return &refusal{endp, "unsupported", "dnsmasq cannot serve it from a domain or cname section"}
+	case !p.filter.Match(endp.DNSName):
+		return &refusal{endp, "domain_filter", "the name is outside the domain filter"}
+	default:
+		return nil
+	}
 }
 
 // read returns every section of the dhcp config by section ID.
@@ -385,34 +484,19 @@ func revert(ctx context.Context, session ubus.Caller) {
 	}
 }
 
-func (p *Provider) stageAndApply(ctx context.Context, session ubus.Caller, toDelete, toCreate []*endpoint.Endpoint) error {
-	for _, endp := range toCreate {
-		if !p.filter.Match(endp.DNSName) {
-			return errors.Errorf("record %s is outside the domain filter", endp.DNSName)
-		}
-	}
-
-	sections, err := sectionsToCreate(toCreate, p.ownerID)
-	if err != nil {
-		return err
-	}
-
+func (p *Provider) stageAndApply(ctx context.Context, session ubus.Caller, changes *plan.Changes) error {
 	current, err := p.read(ctx, session)
 	if err != nil {
 		return err
 	}
 
-	deleted := slices.DeleteFunc(p.owned(current), func(rec record) bool {
-		return !slices.ContainsFunc(toDelete, func(endp *endpoint.Endpoint) bool {
-			return normalize(endp.DNSName) == rec.name && endp.RecordType == rec.recordType
-		})
-	})
+	creates, deleted, refused := p.admit(current, changes)
 
-	err = checkCNAMEs(current, deleted, toCreate)
-	if err != nil {
-		return err
+	for _, refusal := range refused {
+		refuse(ctx, refusal.endp, refusal.reason, refusal.detail)
 	}
 
+	sections := sectionsToCreate(creates, p.ownerID)
 	staged := 0
 
 	for _, rec := range deleted {

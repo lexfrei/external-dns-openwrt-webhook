@@ -4,9 +4,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/cockroachdb/errors"
-	"sigs.k8s.io/external-dns/endpoint"
 )
 
 // The dnsmasq contract: a batch never adds a cname section that, together
@@ -22,10 +19,10 @@ import (
 // read the way dnsmasq reads it (see cnameNames). The guarantee holds within
 // one webhook instance, against the config committed when its batch reads
 // dhcp; uci has no lock another writer would honour.
-// ApplyChanges checks every batch inside its session, against the sections
-// that remain after the batch's deletions, and refuses a batch that would
-// cause either; TestApplyChanges_RefusesCNAMEsDnsmasqRejects pins it and the
-// e2e test restarts dnsmasq after each attempt.
+// The decision is made in one place: ApplyChanges, inside the batch session,
+// against the sections that remain after the batch's deletions; see
+// admitCreates. TestApplyChanges_LeavesOutCNAMEsDnsmasqRejects pins it and
+// the e2e test restarts dnsmasq after each attempt.
 
 // cnameSection is what dnsmasq makes of one cname section: every alias in it
 // points to each of targets, which holds at most one name unless the section
@@ -167,30 +164,16 @@ func reaches(next map[string][]string, name, goal string) bool {
 	return false
 }
 
-// checkCNAMEs refuses a batch whose cname sections dnsmasq would reject once
-// the deleted sections are gone and the created ones are added, in batch
-// order.
-func checkCNAMEs(current map[string]map[string]any, deleted []record, created []*endpoint.Endpoint) error {
-	var sections []cnameSection
+// keptCNAMEs returns the cname sections that remain once the batch has
+// deleted its sections.
+func keptCNAMEs(current map[string]map[string]any, deleted []record) []cnameSection {
+	var kept []cnameSection
 
 	for sectionID, options := range current {
 		if !slices.ContainsFunc(deleted, func(rec record) bool { return rec.section == sectionID }) {
-			sections = appendCNAME(sections, options)
+			kept = appendCNAME(kept, options)
 		}
 	}
 
-	for _, endp := range created {
-		if endp.RecordType != endpoint.RecordTypeCNAME || len(endp.Targets) != 1 {
-			continue
-		}
-
-		reason := cnameConflict(sections, endp.DNSName, endp.Targets[0])
-		if reason != "" {
-			return errors.Errorf("refusing CNAME %s -> %s: %s, and dnsmasq would not start", endp.DNSName, endp.Targets[0], reason)
-		}
-
-		sections = append(sections, cnameSection{aliases: []string{endp.DNSName}, targets: []string{endp.Targets[0]}})
-	}
-
-	return nil
+	return kept
 }

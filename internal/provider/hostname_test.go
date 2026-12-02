@@ -50,7 +50,7 @@ func TestAdjustEndpoints_DropsNamesThatAreNotHostnames(t *testing.T) {
 	}
 }
 
-func TestApplyChanges_RejectsNamesThatAreNotHostnames(t *testing.T) {
+func TestApplyChanges_LeavesOutNamesThatAreNotHostnames(t *testing.T) {
 	t.Parallel()
 
 	for _, endp := range injectedEndpoints() {
@@ -58,7 +58,7 @@ func TestApplyChanges_RejectsNamesThatAreNotHostnames(t *testing.T) {
 
 		err := newProvider(fake).ApplyChanges(t.Context(), &plan.Changes{Create: []*endpoint.Endpoint{endp}})
 
-		require.Error(t, err, "%q -> %q", endp.DNSName, endp.Targets)
+		require.NoError(t, err, "%q -> %q", endp.DNSName, endp.Targets)
 		assert.Empty(t, fake.committed)
 		assert.Zero(t, fake.count("uci.add"), "%q -> %q", endp.DNSName, endp.Targets)
 	}

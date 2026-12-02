@@ -145,7 +145,7 @@ func randomEndpoint(rnd *rand.Rand) *endpoint.Endpoint {
 // TestWrittenRecordsReadBack pins the invariant every other guarantee rests
 // on: whatever the provider writes, it reads back as the same record. An
 // endpoint AdjustEndpoints keeps is created and must come back as a record
-// external-dns plans no change for; one it drops must be refused by
+// external-dns plans no change for; one it drops must be left out by
 // ApplyChanges without touching the router.
 func TestWrittenRecordsReadBack(t *testing.T) {
 	t.Parallel()
@@ -164,7 +164,7 @@ func TestWrittenRecordsReadBack(t *testing.T) {
 		err = prov.ApplyChanges(t.Context(), &plan.Changes{Create: []*endpoint.Endpoint{endp.DeepCopy()}})
 
 		if len(adjusted) == 0 {
-			require.Error(t, err, description)
+			require.NoError(t, err, description)
 			assert.Empty(t, fake.committed, description)
 
 			continue

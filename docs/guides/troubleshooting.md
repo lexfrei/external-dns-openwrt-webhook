@@ -30,14 +30,16 @@ Test the login by hand with the `curl` command from [Router Setup](../configurat
 | `failed to add ... section` or `failed to delete ... record` with `ubus status 6` | The ACL lacks `add` or `delete` in the `write` list, or the login lacks the `write` entry. |
 | `failed to apply dhcp config` with `ubus status 6` | The ACL lacks `apply`. |
 | `failed to revert staged uci changes` | The ACL lacks `revert`. The failed batch's changes stay staged in its own session; later batches use new sessions and do not commit them. |
-| `unsupported record` | external-dns asked for a record the router cannot serve. See below. |
-| `refusing CNAME ...: another cname section has the same alias` or `...: the CNAME chain leads back to its alias` | The CNAME would stop dnsmasq from starting. A `cname` section on the router, possibly made by hand, already uses the alias or completes a loop. Remove one of the two. |
+| `refusing record` | The webhook left one record out and wrote the rest of the batch. The `reason` field says why; see below. Each refusal is counted in `external_dns_openwrt_records_refused_total`. |
+| dnsmasq does not start after a sync, logging `CNAME loop` or `duplicate CNAME` | Two writers committed CNAMEs at the same moment that together loop or repeat an alias; each webhook instance checks only the config committed when its batch starts. Remove one of the sections, and keep instances sharing a router from publishing CNAMEs that name each other's records. |
 
 A failed batch changes nothing on the router. external-dns retries it on the next sync.
 
 ## A record is not created
 
-- `skipping record the router cannot serve or the domain filter excludes` in the log: the record is a type other than A, AAAA or CNAME, its name or CNAME target is not a host name (a wildcard, for example), its name is outside `WEBHOOK_DOMAIN_FILTER`, it has a set identifier, an A or AAAA target is not an address of that family, or it is a CNAME with more than one target. See [DNS Record Types](../reference/dns-records.md).
+- `refusing record` with `reason=unsupported` in the log: the record is a type other than A, AAAA or CNAME, its name or CNAME target is not a host name (a wildcard, for example), it has a set identifier, an A or AAAA target is not an address of that family, or it is a CNAME with more than one target. See [DNS Record Types](../reference/dns-records.md).
+- `refusing record` with `reason=domain_filter`: the name is outside `WEBHOOK_DOMAIN_FILTER`.
+- `refusing record` with `reason=cname_conflict`: the CNAME points to itself, completes a loop with other `cname` sections, or uses an alias that another `cname` section on the router already has, possibly one made by hand or by another instance of this webhook, one the webhook keeps because external-dns runs with `policy: upsert-only` or `create-only`, or another CNAME for the same alias earlier in the same batch, which is written instead. dnsmasq would not start with it. external-dns plans the record again on every sync, so the warning repeats once per sync until one of the two is removed.
 - Nothing in the log: external-dns did not ask for it. Check the external-dns container log, its `sources` and `domainFilters`.
 - external-dns runs with the TXT registry: set `registry: noop`.
 

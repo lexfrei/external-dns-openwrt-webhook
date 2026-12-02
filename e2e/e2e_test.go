@@ -250,7 +250,7 @@ func TestInjectedNamesNeverReachTheRouter(t *testing.T) {
 	assert.Empty(t, adjusted)
 
 	for _, endp := range injected {
-		require.Error(t, prov.ApplyChanges(t.Context(), &plan.Changes{Create: []*endpoint.Endpoint{endp}}))
+		require.NoError(t, prov.ApplyChanges(t.Context(), &plan.Changes{Create: []*endpoint.Endpoint{endp}}))
 	}
 
 	assert.NotContains(t, router(t, "uci show dhcp"), "203.0.113.1")
@@ -310,7 +310,7 @@ func TestDnsmasqSurvivesRefusedCNAMEs(t *testing.T) {
 			assert.Len(t, adjusted, 1, "AdjustEndpoints decides from the endpoint alone")
 
 			err = prov.ApplyChanges(t.Context(), &plan.Changes{Create: []*endpoint.Endpoint{vector.create}})
-			require.ErrorContains(t, err, vector.create.DNSName)
+			require.NoError(t, err)
 
 			assert.Equal(t, "serving\n", dnsmasqStarts(t))
 

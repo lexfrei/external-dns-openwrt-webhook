@@ -379,20 +379,6 @@ func TestApplyChanges_NothingToDo(t *testing.T) {
 	}))
 }
 
-func TestApplyChanges_RejectsUnsupportedRecord(t *testing.T) {
-	t.Parallel()
-
-	fake := newFakeUCI()
-
-	err := newProvider(fake).ApplyChanges(t.Context(), &plan.Changes{Create: []*endpoint.Endpoint{
-		ep(appName, endpoint.RecordTypeA, ipv4One),
-		ep(appName, endpoint.RecordTypeTXT, "v=spf1 -all"),
-	}})
-
-	require.Error(t, err)
-	assert.Empty(t, fake.owned(owner))
-}
-
 func TestRecords_RoundTripAfterApply(t *testing.T) {
 	t.Parallel()
 
@@ -452,7 +438,7 @@ func TestAdjustEndpoints_DropsTargetsOfTheWrongFamily(t *testing.T) {
 	assert.Empty(t, adjusted)
 }
 
-func TestApplyChanges_RejectsTargetsOfTheWrongFamily(t *testing.T) {
+func TestApplyChanges_LeavesOutTargetsOfTheWrongFamily(t *testing.T) {
 	t.Parallel()
 
 	fake := newFakeUCI()
@@ -461,7 +447,7 @@ func TestApplyChanges_RejectsTargetsOfTheWrongFamily(t *testing.T) {
 		ep(appName, endpoint.RecordTypeA, ipv6One),
 	}})
 
-	require.Error(t, err)
+	require.NoError(t, err)
 	assert.Empty(t, fake.committed)
 }
 
@@ -543,7 +529,7 @@ func TestRecords_LogsInAgainAfterTheSessionExpired(t *testing.T) {
 // The domain filter limits what the webhook writes even when the caller is
 // not the external-dns that negotiated it, since the API has no
 // authentication.
-func TestApplyChanges_RefusesNamesOutsideTheDomainFilter(t *testing.T) {
+func TestApplyChanges_LeavesOutNamesOutsideTheDomainFilter(t *testing.T) {
 	t.Parallel()
 
 	fake := newFakeUCI()
@@ -555,6 +541,6 @@ func TestApplyChanges_RefusesNamesOutsideTheDomainFilter(t *testing.T) {
 	assert.Equal(t, []*endpoint.Endpoint{ep("app.example.org", endpoint.RecordTypeA, ipv4One)}, adjusted)
 
 	err = prov.ApplyChanges(t.Context(), &plan.Changes{Create: []*endpoint.Endpoint{outside}})
-	require.Error(t, err)
+	require.NoError(t, err)
 	assert.Empty(t, fake.committed)
 }

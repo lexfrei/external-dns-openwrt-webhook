@@ -20,6 +20,7 @@ func contract() map[string]string {
 		"external_dns_openwrt_dns_operation_duration_seconds": "operation",
 		"external_dns_openwrt_dns_changes_applied":            "change_type",
 		"external_dns_openwrt_dns_records_managed":            "record_type",
+		"external_dns_openwrt_records_refused_total":          "reason",
 		"external_dns_openwrt_readiness_cache_hits_total":     "",
 		"external_dns_openwrt_readiness_cache_misses_total":   "",
 		"external_dns_openwrt_readiness_cache_age_seconds":    "",

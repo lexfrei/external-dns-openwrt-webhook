@@ -51,6 +51,14 @@ If any step before the commit fails, the provider calls `uci revert` in the batc
 
 Batches are serialized with each other and with reading records, so that a batch deletes exactly the sections it read.
 
+## What a batch writes
+
+`ApplyChanges` is the only place that decides what reaches the router, inside the batch's session and against the config as it will be after the batch's deletions:
+
+- A record the router cannot serve, outside the domain filter, or a CNAME that would repeat an alias or close a loop with any `cname` section in `dhcp`, hand-made ones included, is left out with a warning and counted in `external_dns_openwrt_records_refused_total`. The rest of the batch is written, so one record cannot block the others.
+- Among CNAMEs of the same batch that conflict with each other, the first in batch order wins: updated records come before created ones, each in the order external-dns sent them.
+- An update is atomic per record: if the new version is refused, the old one is not deleted either. Plain deletions are always performed.
+
 ## What dnsmasq does with it
 
 The commit makes procd reload dnsmasq. What that costs depends on the section:
@@ -62,7 +70,7 @@ The end-to-end tests assert that an address change leaves the dnsmasq process ru
 
 ## Adjusting endpoints
 
-Before external-dns computes its plan it lets the provider adjust the desired records. The provider drops the ones the router cannot serve or the domain filter excludes, and clears what the router does not store: TTLs, provider-specific properties and the trailing dot of a CNAME target. It decides from each endpoint alone. Whether a CNAME would form a loop or repeat an alias, with which dnsmasq does not start, depends on the router's `cname` sections and on what the planner keeps, so `ApplyChanges` decides that inside the batch. Every field external-dns compares then matches what the router reports, so after the first sync the plan is empty. A test runs the external-dns planner in a loop to check this.
+Before external-dns computes its plan it lets the provider adjust the desired records. The provider drops the ones the router cannot serve or the domain filter excludes, and clears what the router does not store: TTLs, provider-specific properties and the trailing dot of a CNAME target. It decides from each endpoint alone: what the router holds, which policy external-dns runs and which of several endpoints for one name its planner keeps are not known at this point. Every field external-dns compares then matches what the router reports, so after the first sync the plan is empty. A test runs the external-dns planner in a loop to check this.
 
 ## Health
 
