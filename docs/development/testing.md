@@ -20,8 +20,8 @@ The webhook makes promises to parties that never see its code: external-dns, rpc
 
 | Contract | Declared in | Pinned by |
 | --- | --- | --- |
-| Webhook wire protocol with external-dns: media type, paths, status codes, JSON bodies | the constant block in `internal/webhookserver/server.go` | `TestExternalDNSContract_*` in `internal/webhookserver/contract_test.go`, which call the webhook through the client external-dns runs |
-| rpcd: the uci calls the provider makes and the statuses it relies on | the constant block in `internal/provider/provider.go` | `TestRPCDContract_ACLGrantsExactlyTheCallsMade` in `internal/provider/acl_test.go`; the statuses against a real rpcd in `e2e/e2e_test.go`, and `TestBatchesLeaveForeignPendingChangesAlone` there for apply and revert leaving other sessions' and root's pending changes alone |
+| Webhook wire protocol with external-dns: media type, paths, status codes, JSON bodies | the constant block in `internal/webhookserver/server.go` | `TestExternalDNSContract_*` in `internal/webhookserver/contract_test.go`, which call the webhook through the client external-dns runs, and `TestGolden_*` in `golden_test.go`, which pin the bytes of each response and decode request bodies captured from the external-dns v0.24.0 client |
+| rpcd: the uci calls the provider makes and the statuses it relies on | the constant block in `internal/provider/provider.go` | `TestRPCDContract_ACLGrantsExactlyTheCallsMade` in `internal/provider/acl_test.go`; the statuses against a real rpcd in `e2e/e2e_test.go`, `TestReadsSurviveInvalidUTF8OnTheRouter` there for rpcd returning option values byte for byte, and `TestBatchesLeaveForeignPendingChangesAlone` there for apply and revert leaving other sessions' and root's pending changes alone |
 | A batch stays in one rpcd session and commits all or nothing | `ApplyChanges` in `internal/provider/provider.go` and `Session` in `internal/ubus/client.go` | `TestApplyChanges_SessionLostMidBatchFailsWithNothingCommitted` and `TestApplyChanges_NoDataAfterStagingIsAnError` in `internal/provider/provider_test.go`, `TestSession_IsFreshAndNeverLogsInAgain` in `internal/ubus/client_test.go`; `TestFailedBatchLeavesNothingStaged` reads rpcd's session directories in the e2e test, and `TestStagedDeltasSeesSessionChanges` checks that a staged change shows up there |
 | Names and CNAME targets are host names, so nothing reaches dnsmasq as a directive | `isHostname` in `internal/provider/provider.go` | `internal/provider/hostname_test.go`; `TestInjectedNamesNeverReachTheRouter` in the e2e test |
 | A sync converges: what the provider writes reads back as the same record, and the second sync plans nothing | `AdjustEndpoints` and `supported` in `internal/provider/provider.go` | `TestSyncConverges` and `TestWrittenRecordsReadBack` in `internal/provider/convergence_test.go`, which run the external-dns planner |
@@ -48,3 +48,7 @@ Tests fake the router and the provider at the wire level, never with per-method 
 ## End-to-end tests
 
 `hack/e2e.sh` boots the official OpenWrt rootfs image in a container, installs `hack/rpcd-acl.json`, and runs `e2e/e2e_test.go` (build tag `e2e`) against it. The test resolves the records through the router's own dnsmasq. A behaviour the design relies on, such as dnsmasq not restarting on address changes, the ACL confining the login to `dhcp`, or sections without the marker surviving, gets an assertion there.
+
+## Time
+
+Tests that wait for a timeout or a cache to expire run on the fake clock of `testing/synctest`, so they take no wall-clock time and cannot flake on a slow machine; see `internal/healthserver/readiness_test.go`. The e2e tests run against a real router and stay on real time.
