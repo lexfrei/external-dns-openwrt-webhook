@@ -22,10 +22,20 @@ on:
       alias:
         description: "Alias for this version (e.g., latest)"
         required: false
+      release_version:
+        description: "Set by a tag run: also verify that the site serves this release"
+        required: false
+      release_sha:
+        description: "Set by a tag run: commit the release was built from"
+        required: false
 
+# queue: max keeps every waiting run in order. With the default queue a newly
+# queued run replaces the one already waiting, and the run a release tag
+# dispatches would drop a waiting push run or the run of another tag.
 concurrency:
   group: pages
   cancel-in-progress: false
+  queue: max
 
 permissions: {}
 
@@ -41,7 +51,6 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       alias: ${{ steps.version.outputs.alias }}
-      cname: ${{ steps.version.outputs.cname }}
     steps:
       # Credentials stay in the checkout: mike and the gh-pages commit below
       # push with them. Full history for the git-revision-date plugin.
@@ -81,8 +90,6 @@ jobs:
             echo "version=dev" >> "$GITHUB_OUTPUT"
             echo "alias=" >> "$GITHUB_OUTPUT"
           fi
-          cname="$(tr -d '[:space:]' < docs/CNAME)"
-          echo "cname=${cname}" >> "$GITHUB_OUTPUT"
 
       - name: Deploy with mike
         env:
@@ -124,14 +131,69 @@ jobs:
             git -C "${RUNNER_TEMP}/ghp" push origin HEAD:gh-pages
           fi
 
+  # Pages does not serve a deployment created from a tag ref for a commit
+  # it has already deployed, although the deployment reports success
+  # (https://github.com/actions/deploy-pages/issues/383). A release tag
+  # usually points at a commit master just deployed, so the tag run only
+  # builds its version and leaves the deployment to a run on master. A
+  # release is therefore published only if dev still builds at the tip of
+  # master, and the tag run stays green when that run fails.
+  handoff:
+    name: Hand the deployment to master
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # dispatch the run on master
+    steps:
+      - name: Dispatch a run on master
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          gh workflow run docs.yaml \
+            --repo "${GITHUB_REPOSITORY}" \
+            --ref master \
+            --field version=dev \
+            --field release_version="${VERSION}" \
+            --field release_sha="${GITHUB_SHA}"
+          echo "::notice::docs for ${VERSION} are published by the run this dispatched on master: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/workflows/docs.yaml?query=event%3Aworkflow_dispatch"
+
+  # Uploads the gh-pages branch as a whole, so every deployment, a rerun
+  # included, publishes every version built so far.
+  publish:
+    name: Upload Pages artifact
+    needs: build
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      cname: ${{ steps.cname.outputs.cname }}
+    steps:
+      - name: Checkout gh-pages
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: gh-pages
+          persist-credentials: false
+
+      - name: Read the custom domain
+        id: cname
+        run: |
+          set -euo pipefail
+          cname="$(tr -d '[:space:]' < CNAME)"
+          echo "cname=${cname}" >> "$GITHUB_OUTPUT"
+
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
-          path: ${{ runner.temp }}/ghp
+          path: .
 
   deploy:
     name: Deploy Pages
-    needs: build
+    needs: publish
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -147,17 +209,18 @@ jobs:
 
   verify:
     name: Verify publication
-    needs: [build, deploy]
+    needs: [build, publish, deploy]
     runs-on: ubuntu-latest
     permissions: {}
     timeout-minutes: 15
     steps:
       - name: Poll the live site until it serves this deploy
         env:
-          CNAME: ${{ needs.build.outputs.cname }}
+          CNAME: ${{ needs.publish.outputs.cname }}
           VERSION: ${{ needs.build.outputs.version }}
           ALIAS: ${{ needs.build.outputs.alias }}
-          EXPECTED_SHA: ${{ github.sha }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
         run: |
           set -euo pipefail
           budget_seconds=720
@@ -170,20 +233,33 @@ jobs:
             local got
             got="$(curl --fail --silent --connect-timeout 10 --max-time 30 \
               "https://${CNAME}/$1/build-sha.txt")" || return 1
-            [[ "$(tr -d '[:space:]' <<< "${got}")" == "${EXPECTED_SHA}" ]]
+            [[ "$(tr -d '[:space:]' <<< "${got}")" == "$2" ]]
           }
 
+          # path=commit pairs the site must serve. The alias of a handed-over
+          # release is left out: a newer release queued before this run may
+          # have moved it already.
+          if [[ -n "${RELEASE_VERSION}" && -z "${RELEASE_SHA}" ]]; then
+            echo "::error::release_sha is required with release_version"
+            exit 1
+          fi
+          expected=("${VERSION}=${GITHUB_SHA}")
+          [[ -z "${ALIAS}" ]] || expected+=("${ALIAS}=${GITHUB_SHA}")
+          [[ -z "${RELEASE_VERSION}" ]] || expected+=("${RELEASE_VERSION}=${RELEASE_SHA}")
+
           converged() {
-            serves "${VERSION}" || return 1
-            [[ -z "${ALIAS}" ]] || serves "${ALIAS}"
+            local pair
+            for pair in "${expected[@]}"; do
+              serves "${pair%%=*}" "${pair#*=}" || return 1
+            done
           }
 
           until converged; do
             if (( $(date +%s) >= deadline )); then
-              echo "::error::https://${CNAME}/${VERSION}/ did not serve build ${EXPECTED_SHA} within ${budget_seconds}s. the Pages deployment did not converge; rerun this workflow."
+              echo "::error::https://${CNAME} did not serve ${expected[*]} within ${budget_seconds}s. The Pages deployment did not converge; rerun this workflow."
               exit 1
             fi
-            echo "waiting for https://${CNAME} to serve ${EXPECTED_SHA} for ${VERSION}${ALIAS:+ / ${ALIAS}}..."
+            echo "waiting for https://${CNAME} to serve ${expected[*]}..."
             sleep "${interval}"
           done
-          echo "https://${CNAME} serves build ${EXPECTED_SHA} for '${VERSION}'${ALIAS:+ (alias ${ALIAS})}."
+          echo "https://${CNAME} serves ${expected[*]}."
