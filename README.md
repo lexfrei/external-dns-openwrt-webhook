@@ -8,9 +8,22 @@
 
 </div>
 
-Webhook provider for [external-dns](https://github.com/kubernetes-sigs/external-dns) that manages local DNS records on an [OpenWrt](https://openwrt.org) router. It talks to the router over the ubus JSON-RPC endpoint and writes dnsmasq records into `/etc/config/dhcp`.
+Webhook provider for [external-dns](https://github.com/kubernetes-sigs/external-dns) on home routers using [OpenWrt](https://openwrt.org)'s default DNS/DHCP server, dnsmasq. It keeps that service in place and manages local DNS records through ubus JSON-RPC and `/etc/config/dhcp`. It is not a general adapter for every DNS server available on OpenWrt.
 
 Full documentation: <https://openwrt-edns.lexfrei.dev>
+
+## Choose a DNS integration
+
+OpenWrt offers both authoritative DNS servers and recursive resolvers. Choose the integration for the server that owns your local zone:
+
+| OpenWrt DNS setup | external-dns integration | Requirements and limits |
+| --- | --- | --- |
+| Default dnsmasq | This webhook | A, AAAA and CNAME through UCI; one dnsmasq instance; router-side ownership with `registry: noop`. No per-record TTL or wildcard support in this adapter. CNAME changes restart dnsmasq, briefly interrupting DNS and DHCP. Requires the ubus HTTP endpoint, an rpcd ACL and a login; see [Router setup](#router-setup). |
+| [BIND (`bind-server`)](https://github.com/openwrt/packages/tree/openwrt-25.12/net/bind) | Built-in [`rfc2136` provider](https://kubernetes-sigs.github.io/external-dns/latest/docs/tutorials/rfc2136/), no webhook | Configure an authoritative zone, TSIG-authenticated updates and access to zone transfers. Full `sync` requires AXFR and `--rfc2136-axfr`. Dynamic updates do not require restarting the DNS server. |
+| [Knot DNS (`knot`)](https://github.com/openwrt/packages/tree/openwrt-25.12/net/knot) | Built-in [`rfc2136` provider](https://kubernetes-sigs.github.io/external-dns/latest/docs/tutorials/rfc2136/), no webhook | Configure an authoritative zone, update ACL/TSIG and AXFR for `sync`. Knot DNS is authoritative-only: keep a recursive resolver for client queries. It is not Knot Resolver and does not replace DHCP. |
+| [Unbound](https://github.com/openwrt/packages/tree/openwrt-25.12/net/unbound) or [Knot Resolver](https://github.com/openwrt/packages/tree/openwrt-25.12/net/knot-resolver) | Not managed by this webhook | These are recursive resolvers, not substitutes for an RFC 2136 authoritative zone. For RFC 2136, use an authoritative server for the local zone and configure the resolver to reach it. Unbound's `unbound-control local_data` is a separate control interface; this project does not implement it. |
+
+Use this webhook when you want external-dns on a dnsmasq-based home router without adding an authoritative DNS service. If you already run an RFC 2136-capable authoritative server, use external-dns's built-in provider directly. The record-type and TTL limits above describe this webhook's mapping, not everything dnsmasq can serve; see [Limitations](#limitations).
 
 ## How it works
 
