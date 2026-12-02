@@ -21,7 +21,7 @@ Webhook provider for [external-dns](https://github.com/kubernetes-sigs/external-
 
 | Component | Version | Notes |
 | --- | --- | --- |
-| OpenWrt | 24.10, 25.12 | The versions the end-to-end tests run against |
+| OpenWrt | 25.12.6 or newer | The end-to-end tests run against 25.12.6; older releases lack an rpcd security fix, see [Security](reference/security.md#supported-openwrt-versions) |
 | external-dns | v0.24.0 (chart 1.24.0) | The version the webhook is built against and whose webhook client its tests drive; must run with `registry: noop` and an explicit `policy` |
 
 ## Limitations

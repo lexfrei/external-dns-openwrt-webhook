@@ -7,8 +7,8 @@
 go test -race -count=1 ./...
 
 # End-to-end tests against OpenWrt booted in a container (needs docker)
-./hack/e2e.sh
-OPENWRT_VERSION=24.10.8 ./hack/e2e.sh
+./hack/e2e.sh                          # OpenWrt 25.12.6, the supported release
+OPENWRT_VERSION=<version> ./hack/e2e.sh # another release, for a one-off check
 
 # Lint with the version CI pins, including the e2e package
 GOTOOLCHAIN=go1.27.4 go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run --build-tags=e2e ./...

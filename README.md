@@ -20,7 +20,7 @@ Full documentation: <https://openwrt-edns.lexfrei.dev>
 
 ## Requirements
 
-- OpenWrt with `dnsmasq`, `rpcd`, `uhttpd` and `uhttpd-mod-ubus`. CI runs the end-to-end tests against OpenWrt 24.10 and 25.12.
+- OpenWrt 25.12.6 or newer with `dnsmasq`, `rpcd`, `uhttpd` and `uhttpd-mod-ubus`; the end-to-end tests run against 25.12.6. Older releases lack an rpcd security fix that matters for the webhook's own login, see [Security](docs/reference/security.md#supported-openwrt-versions).
 - An rpcd login with access to the `dhcp` config, see [Router setup](#router-setup).
 - external-dns running with `registry: noop` and an explicit `policy`. The webhook is built against external-dns v0.24.0, which chart 1.24.0 ships, and its tests drive the v0.24.0 webhook client.
 

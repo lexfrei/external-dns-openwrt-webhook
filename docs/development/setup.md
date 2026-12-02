@@ -24,8 +24,9 @@ Unit tests need nothing but Go. The router is emulated: the ubus client is teste
 
 ```bash
 ./hack/e2e.sh
-OPENWRT_VERSION=24.10.8 ./hack/e2e.sh
 ```
+
+The default is OpenWrt 25.12.6, the oldest supported release. `OPENWRT_VERSION` selects another release for a one-off check; 24.10 is not supported, see [Security](../reference/security.md#supported-openwrt-versions).
 
 The script starts the official `openwrt/rootfs` image in a privileged container, installs the ACL from `hack/rpcd-acl.json`, creates an rpcd login and runs the tests in `e2e/` against it. The tests create, update and delete records through the provider and resolve them through the router's dnsmasq. It needs docker and picks the x86-64 or arm64 image for your machine.
 

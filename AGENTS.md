@@ -35,7 +35,7 @@ A webhook provider for [external-dns](https://github.com/kubernetes-sigs/externa
 ```bash
 go build -o webhook ./cmd/webhook
 go test -race ./...
-./hack/e2e.sh                          # needs docker; OPENWRT_VERSION=24.10.8 selects the release
+./hack/e2e.sh                          # needs docker; runs OpenWrt 25.12.6, OPENWRT_VERSION overrides it
 GOTOOLCHAIN=go1.27.4 go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run --build-tags=e2e ./...
 npx --yes markdownlint-cli2 "**/*.md"
 ```

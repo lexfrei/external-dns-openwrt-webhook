@@ -12,6 +12,10 @@ That is still a lot. rpcd grants access per config file, not per section, and `d
 - Use it for nothing else.
 - Limit who can read secrets in the namespace and who can exec into the pod.
 
+## Supported OpenWrt versions
+
+Use OpenWrt 25.12.6 or newer. Its rpcd fixes GHSA-r2w2-q7cw-cfp2: a session with restricted rights could obtain the token of a more privileged session, such as root's from LuCI. The webhook's dedicated login is exactly such a restricted session, so on a router without the fix its password is worth as much as root's. OpenWrt 24.10.8 does not have the fix, and the 24.10 branch receives security fixes only; it is not supported and not tested.
+
 ## Transport
 
 The password is sent to the router at every login, and the session ID with every call.

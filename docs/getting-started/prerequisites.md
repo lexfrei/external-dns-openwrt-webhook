@@ -2,7 +2,7 @@
 
 ## Router
 
-- OpenWrt 24.10 or 25.12. Other versions may work but are not tested.
+- OpenWrt 25.12.6 or newer. The end-to-end tests run against 25.12.6. Older releases, 24.10 included, lack an rpcd security fix that matters for the webhook's login; see [Security](../reference/security.md#supported-openwrt-versions).
 - The packages `dnsmasq` (or `dnsmasq-full`), `rpcd`, `uhttpd` and `uhttpd-mod-ubus`. An image with LuCI has all of them. Check with:
 
     ```sh
